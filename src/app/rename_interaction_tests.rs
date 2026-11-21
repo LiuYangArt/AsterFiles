@@ -702,7 +702,8 @@ fn issue_187_outside_click_commits_original_target_and_selects_other_item_once()
                 update_file_rows(&weak.upgrade().unwrap(), &selected, TabId(1), &changed);
             });
         let (sender, _pending_work) = mpsc::channel();
-        rename_submission::wire(&fixture.ui, &fixture.state, &sender);
+        let (dir_sender, _dir_rx) = mpsc::channel();
+        rename_submission::wire(&fixture.ui, &fixture.state, &sender, &dir_sender);
         fixture.begin();
         fixture.ui.set_rename_input("changed.txt".into());
         let id = match (mode, grouped) {

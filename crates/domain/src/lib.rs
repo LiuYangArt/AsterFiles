@@ -1481,6 +1481,33 @@ impl TabSession {
         Some(id)
     }
 
+    pub fn rename_loaded_webdav_entry(
+        &mut self,
+        connection_id: u64,
+        old_path: &str,
+        new_name: &str,
+        new_path: &str,
+    ) -> Option<EntryId> {
+        if self.page_source != PageSource::Directory || self.load_state != LoadState::Complete {
+            return None;
+        }
+        let index = self.entries.iter().position(|entry| {
+            entry.webdav.as_ref().is_some_and(|webdav| {
+                webdav.connection_id == connection_id && webdav.path == old_path
+            })
+        })?;
+        let entry = &mut Arc::make_mut(&mut self.entries)[index];
+        let id = entry.id;
+        if let Some(webdav) = entry.webdav.as_mut() {
+            webdav.path = new_path.to_owned();
+        }
+        entry.original_name = new_name.into();
+        entry.display_name = new_name.to_owned();
+        entry.name_highlights.clear();
+        self.resort_entries();
+        Some(id)
+    }
+
     pub fn replace_entries(&mut self, entries: Vec<FileEntry>) {
         self.entry_indices = entries
             .iter()

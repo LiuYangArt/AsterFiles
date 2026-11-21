@@ -124,6 +124,7 @@ struct RowState {
     querying: HashSet<EntryId>,
     focused: Option<EntryId>,
     cut_paths: HashSet<PathBuf>,
+    webdav_cut_paths: HashSet<(u64, String)>,
     texts: Texts,
     images: Images,
     entry_updates: HashMap<EntryId, FileEntry>,
@@ -131,6 +132,15 @@ struct RowState {
 }
 
 impl RowState {
+    fn is_cut(&self, entry: &FileEntry) -> bool {
+        if let Some(webdav) = entry.webdav.as_ref() {
+            return self
+                .webdav_cut_paths
+                .contains(&(webdav.connection_id, webdav.path.clone()));
+        }
+        self.cut_paths.contains(&entry.path())
+    }
+
     fn entry(&self, id: EntryId) -> Option<&FileEntry> {
         self.entry_updates.get(&id).or_else(|| {
             self.indices
@@ -243,6 +253,18 @@ impl DirectoryRows {
                 querying: tab.folder_sizes.querying_ids(),
                 focused: tab.focused,
                 cut_paths: app.cut_paths.iter().cloned().collect(),
+                webdav_cut_paths: app
+                    .webdav_clipboard
+                    .as_ref()
+                    .filter(|clipboard| clipboard.cut)
+                    .map(|clipboard| {
+                        clipboard
+                            .items
+                            .iter()
+                            .map(|item| (clipboard.connection_id, item.path.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 texts: Texts::new(app.language),
                 images: Images::new(tab, app, requested_px),
                 entry_updates: HashMap::new(),
@@ -360,6 +382,14 @@ impl DirectoryRows {
                 } else {
                     state.cut_paths.remove(&path);
                 }
+                if let Some(webdav) = entry.webdav.as_ref() {
+                    let key = (webdav.connection_id, webdav.path.clone());
+                    if webdav_ui::is_entry_cut(app, entry) {
+                        state.webdav_cut_paths.insert(key);
+                    } else {
+                        state.webdav_cut_paths.remove(&key);
+                    }
+                }
             }
         }
         self.patch_selection(tab, ids);
@@ -429,6 +459,14 @@ impl DirectoryRows {
                 } else {
                     state.cut_paths.remove(&path);
                 }
+                if let Some(webdav) = entry.webdav.as_ref() {
+                    let key = (webdav.connection_id, webdav.path.clone());
+                    if webdav_ui::is_entry_cut(app, entry) {
+                        state.webdav_cut_paths.insert(key);
+                    } else {
+                        state.webdav_cut_paths.remove(&key);
+                    }
+                }
                 if let Some((start, count)) = added_ranges.last_mut()
                     && *start + *count == *index
                 {
@@ -496,8 +534,7 @@ impl DirectoryRows {
                                 || match (state.entry(entry_id), next.entry(entry_id)) {
                                     (Some(old), Some(new)) => {
                                         !same_entry(old, new)
-                                            || state.cut_paths.contains(&old.path())
-                                                != next.cut_paths.contains(&new.path())
+                                            || state.is_cut(old) != next.is_cut(new)
                                     }
                                     _ => true,
                                 }
@@ -579,7 +616,7 @@ impl Model for DirectoryRows {
                     state.texts,
                     state.selected.contains(entry_id),
                     state.focused == Some(*entry_id),
-                    state.cut_paths.contains(&entry.path()),
+                    state.is_cut(entry),
                     icon.clone(),
                     image_state,
                     if entry.folder_size == FolderSizeState::Unknown

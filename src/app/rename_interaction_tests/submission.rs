@@ -8,7 +8,8 @@ fn issue_187_accepted_rename_exits_editor_before_background_completion() {
         for name in ["original.txt", "changed.txt", "Original.txt"] {
             let fixture = RenameFixture::new(mode, grouped, "original.txt");
             let (sender, _pending_work) = mpsc::channel();
-            rename_submission::wire(&fixture.ui, &fixture.state, &sender);
+            let (dir_sender, _dir_rx) = mpsc::channel();
+            rename_submission::wire(&fixture.ui, &fixture.state, &sender, &dir_sender);
             fixture.begin();
             fixture.ui.set_rename_input(name.into());
             fixture.click(slint::LogicalPosition::new(1100.0, 650.0));
@@ -43,7 +44,8 @@ fn issue_187_invalid_submission_stays_in_editor_with_input_and_error() {
     i_slint_backend_testing::init_no_event_loop();
     let fixture = RenameFixture::new(ViewMode::Details, false, "original.txt");
     let (sender, _work) = mpsc::channel();
-    rename_submission::wire(&fixture.ui, &fixture.state, &sender);
+    let (dir_sender, _dir_rx) = mpsc::channel();
+    rename_submission::wire(&fixture.ui, &fixture.state, &sender, &dir_sender);
     fixture.begin();
     fixture.ui.set_rename_input("bad/name.txt".into());
     fixture.click(slint::LogicalPosition::new(1100.0, 650.0));
@@ -76,7 +78,8 @@ fn issue_187_real_rename_completion_and_failure_do_not_depend_on_editor_visibili
             }
             let fixture = RenameFixture::at(ViewMode::Details, false, "original.txt", root.clone());
             let (sender, requests) = mpsc::channel();
-            rename_submission::wire(&fixture.ui, &fixture.state, &sender);
+            let (dir_sender, _dir_rx) = mpsc::channel();
+            rename_submission::wire(&fixture.ui, &fixture.state, &sender, &dir_sender);
             fixture.begin();
             fixture.ui.set_rename_input("changed.txt".into());
             fixture.click(slint::LogicalPosition::new(1100.0, 650.0));
@@ -197,7 +200,8 @@ fn issue_187_failure_follows_moved_tab_but_does_not_reopen_user_navigation() {
     for moved in [false, true] {
         let fixture = RenameFixture::new(ViewMode::Details, false, "original.txt");
         let (sender, requests) = mpsc::channel();
-        rename_submission::wire(&fixture.ui, &fixture.state, &sender);
+        let (dir_sender, _dir_rx) = mpsc::channel();
+        rename_submission::wire(&fixture.ui, &fixture.state, &sender, &dir_sender);
         fixture.begin();
         fixture.ui.set_rename_input("changed.txt".into());
         fixture.click(slint::LogicalPosition::new(1100.0, 650.0));

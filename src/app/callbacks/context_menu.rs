@@ -42,27 +42,12 @@ pub(super) fn wire_open(
             ui.set_context_menu_anchor_x(x);
             ui.set_context_menu_anchor_y(y);
             if remote {
-                let language = state_for_entry_menu
-                    .lock()
-                    .ok()
-                    .map(|app| app.language)
-                    .unwrap_or(Language::Chinese);
-                let directory = state_for_entry_menu.lock().ok().is_some_and(|app| {
-                    app.active().selected.iter().any(|id| {
-                        app.active()
-                            .visible_entry(*id)
-                            .is_some_and(|entry| entry.kind == crate::domain::EntryKind::Directory)
-                    })
-                });
-                let rows = webdav_ui::entry_menu_rows(language, directory);
-                if let Ok(mut menu) = quick_menu_for_entry.lock() {
-                    menu.built_in_rows = rows.clone();
-                    menu.all_rows = rows;
-                    menu.submenu_rows.clear();
-                }
-                ui.set_context_shell_loading(false);
-                ui.set_context_menu_open(true);
-                project_filtered_context_menu(&ui, &quick_menu_for_entry, "");
+                project_webdav_context_menu(
+                    &ui,
+                    &state_for_entry_menu,
+                    &quick_menu_for_entry,
+                    false,
+                );
             } else {
                 project_context_menu(&ui, &state_for_entry_menu, &quick_menu_for_entry, false);
                 begin_shell_menu_load(
@@ -328,31 +313,12 @@ pub(super) fn wire_open(
             ui.set_context_menu_anchor_x(x);
             ui.set_context_menu_anchor_y(y);
             if remote {
-                let language = state_for_background_menu
-                    .lock()
-                    .ok()
-                    .map(|app| app.language)
-                    .unwrap_or(Language::Chinese);
-                let rows = vec![quick_menu_row(
-                    CMD_REFRESH,
-                    0,
-                    if language == Language::Chinese {
-                        "刷新"
-                    } else {
-                        "Refresh"
-                    },
+                project_webdav_context_menu(
+                    &ui,
+                    &state_for_background_menu,
+                    &quick_menu_for_background,
                     true,
-                    false,
-                    false,
-                )];
-                if let Ok(mut menu) = quick_menu_for_background.lock() {
-                    menu.built_in_rows = rows.clone();
-                    menu.all_rows = rows;
-                    menu.submenu_rows.clear();
-                }
-                ui.set_context_shell_loading(false);
-                ui.set_context_menu_open(true);
-                project_filtered_context_menu(&ui, &quick_menu_for_background, "");
+                );
             } else {
                 project_context_menu(
                     &ui,
@@ -409,24 +375,97 @@ pub(super) fn wire_open(
                 }
             }
         }
+        let remote = state_for_reopen_menu
+            .lock()
+            .ok()
+            .is_some_and(|app| webdav_ui::location_is_remote(&app));
         if let Some(ui) = weak.upgrade() {
             ui.set_context_menu_anchor_x(x);
             ui.set_context_menu_anchor_y(y);
-            project_context_menu(
-                &ui,
-                &state_for_reopen_menu,
-                &quick_menu_for_reopen,
-                background,
-            );
-            begin_shell_menu_load(
-                &ui,
-                &state_for_reopen_menu,
-                &quick_menu_for_reopen,
-                &shell_menu_for_reopen,
-                background,
-            );
+            if remote {
+                project_webdav_context_menu(
+                    &ui,
+                    &state_for_reopen_menu,
+                    &quick_menu_for_reopen,
+                    background,
+                );
+            } else {
+                project_context_menu(
+                    &ui,
+                    &state_for_reopen_menu,
+                    &quick_menu_for_reopen,
+                    background,
+                );
+                begin_shell_menu_load(
+                    &ui,
+                    &state_for_reopen_menu,
+                    &quick_menu_for_reopen,
+                    &shell_menu_for_reopen,
+                    background,
+                );
+            }
         }
     });
+}
+
+fn project_webdav_context_menu(
+    ui: &AppWindow,
+    state: &WindowSessions,
+    quick_menu: &SharedQuickMenu,
+    background: bool,
+) {
+    if ui.get_context_menu_open() {
+        ui.invoke_dismiss_context_menu();
+    }
+    let (language, rows) = state
+        .lock()
+        .ok()
+        .map(|app| {
+            let tab = app.active();
+            let can_paste = tab
+                .visible_location()
+                .and_then(NavigationLocation::webdav_place)
+                .is_some_and(|place| webdav_ui::can_paste_into_remote(&app, place));
+            let rows = if background {
+                webdav_ui::background_menu_rows(app.language, can_paste)
+            } else {
+                let directory = tab.selected.iter().any(|id| {
+                    tab.visible_entry(*id)
+                        .is_some_and(|entry| entry.kind == crate::domain::EntryKind::Directory)
+                });
+                webdav_ui::entry_menu_rows(app.language, directory, tab.selected.len(), can_paste)
+            };
+            (app.language, rows)
+        })
+        .unwrap_or_else(|| (Language::Chinese, Vec::new()));
+    if let Ok(mut menu) = quick_menu.lock() {
+        menu.identity = None;
+        menu.built_in_key = None;
+        menu.active_sidebar_target = None;
+        menu.active_network_location = None;
+        menu.active_quick_access_path = None;
+        menu.language = Some(language);
+        menu.built_in_rows = rows.clone();
+        menu.all_rows = rows;
+        menu.built_in_submenu_rows.clear();
+        menu.submenu_rows.clear();
+        menu.submenu_history.clear();
+    }
+    ui.set_context_search("".into());
+    ui.set_context_shell_loading(false);
+    ui.set_context_submenu_open(false);
+    ui.set_context_submenu_parent_open(false);
+    ui.set_context_submenu_loading(false);
+    project_filtered_context_menu(ui, quick_menu, "");
+    ui.set_context_menu_open(true);
+    if let Some(window_id) = window_id_for_ui(ui) {
+        update_root_popup_projection(window_id);
+        open_quick_menu_popup(
+            window_id,
+            ui.get_context_menu_anchor_x(),
+            ui.get_context_menu_anchor_y(),
+        );
+    }
 }
 
 pub(super) fn wire_interaction(
@@ -853,7 +892,7 @@ pub(super) fn wire_command(
             }
             2 => request_clipboard_write(&state_for_context_command, &clipboard_for_context, false),
             3 => request_clipboard_write(&state_for_context_command, &clipboard_for_context, true),
-            4 => request_clipboard_paste(&state_for_context_command, &clipboard_for_context),
+            4 => request_clipboard_paste(&state_for_context_command, &clipboard_for_context, &sender),
             5 => begin_rename_ui(&weak, &state_for_context_command),
             6 => {
                 if context_delete_request(6, platform::windows::shift_key_down()) == Some(true) {
@@ -986,6 +1025,89 @@ pub(super) fn wire_command(
                         entries,
                         command == webdav_ui::CMD_WEBDAV_OPEN,
                     );
+                }
+            }
+            webdav_ui::CMD_WEBDAV_NEW_FOLDER => {
+                let target = state_for_context_command.lock().ok().and_then(|app| {
+                    let tab = app.active();
+                    let place = tab
+                        .visible_location()
+                        .and_then(NavigationLocation::webdav_place)
+                        .cloned()?;
+                    Some((tab.id, place))
+                });
+                if let Some((tab_id, place)) = target {
+                    webdav_ui::start_create_folder(
+                        state_for_context_command.shared.clone(),
+                        sender.clone(),
+                        tab_id,
+                        place,
+                    );
+                }
+            }
+            webdav_ui::CMD_WEBDAV_UPLOAD_FILES | webdav_ui::CMD_WEBDAV_UPLOAD_FOLDER => {
+                let target = state_for_context_command.lock().ok().and_then(|app| {
+                    let tab = app.active();
+                    let place = tab
+                        .visible_location()
+                        .and_then(NavigationLocation::webdav_place)
+                        .cloned()?;
+                    Some((tab.id, place))
+                });
+                if let Some((tab_id, place)) = target {
+                    let owner_hwnd = weak.upgrade().map(|ui| native_window_handle(&ui)).unwrap_or(0);
+                    let shared = state_for_context_command.shared.clone();
+                    let sender_for_upload = sender.clone();
+                    let pick_folder = command == webdav_ui::CMD_WEBDAV_UPLOAD_FOLDER;
+                    thread::spawn(move || {
+                        let picked = if pick_folder {
+                            platform::windows::everything_file_picker::pick_upload_folder(owner_hwnd)
+                                .map(|path| path.map(|p| vec![p]))
+                        } else {
+                            platform::windows::everything_file_picker::pick_upload_files(owner_hwnd)
+                        };
+                        match picked {
+                            Ok(Some(paths)) if !paths.is_empty() => {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    webdav_ui::start_upload_paths(
+                                        shared,
+                                        sender_for_upload,
+                                        tab_id,
+                                        place,
+                                        paths,
+                                        None,
+                                    );
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Ok(mut app) = shared.lock() {
+                                        app.operation_errors.push(error.to_string());
+                                    }
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            webdav_ui::CMD_WEBDAV_COPY => {
+                request_clipboard_write(&state_for_context_command, &clipboard_for_context, false);
+            }
+            webdav_ui::CMD_WEBDAV_CUT => {
+                request_clipboard_write(&state_for_context_command, &clipboard_for_context, true);
+            }
+            webdav_ui::CMD_WEBDAV_PASTE => {
+                request_clipboard_paste(&state_for_context_command, &clipboard_for_context, &sender);
+            }
+            webdav_ui::CMD_WEBDAV_RENAME => {
+                begin_rename_ui(&weak, &state_for_context_command);
+            }
+            webdav_ui::CMD_WEBDAV_DELETE => {
+                if let (Some(ui), Some(delete_ui)) =
+                    (weak.upgrade(), delete_weak_for_context.upgrade())
+                {
+                    request_permanent_delete(&state_for_context_command, &ui, &delete_ui);
                 }
             }
             CMD_ADD_NETWORK_LOCATION => {

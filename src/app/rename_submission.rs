@@ -12,6 +12,7 @@ pub(super) fn wire(
     ui: &AppWindow,
     state: &WindowSessions,
     sender: &mpsc::Sender<FileOperationRequest>,
+    directory_sender: &mpsc::Sender<DirectoryRequest>,
 ) {
     let weak = ui.as_weak();
     let state_for_rename = state.clone();
@@ -21,11 +22,17 @@ pub(super) fn wire(
     let weak = ui.as_weak();
     let state_for_commit_rename = state.clone();
     let sender_for_rename = sender.clone();
+    let directory_for_rename = directory_sender.clone();
     ui.on_commit_rename(move |name| {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        let result = submit_rename(&state_for_commit_rename, &sender_for_rename, name.as_str());
+        let result = submit_rename(
+            &state_for_commit_rename,
+            &sender_for_rename,
+            &directory_for_rename,
+            name.as_str(),
+        );
         match result {
             Ok(operation) => {
                 if let Ok(mut app) = state_for_commit_rename.lock()
@@ -77,12 +84,22 @@ pub(super) fn finish(
     state: &SharedSessions,
     id: OperationId,
 ) -> Option<(Submission, Option<String>)> {
-    let mut app = state.lock().expect("app state mutex is not poisoned");
+    let app = state.lock().expect("app state mutex is not poisoned");
     let task = app.operations.task(id)?;
     if !task.state.is_terminal() {
         return None;
     }
     let error = task.items.iter().find_map(|item| item.error.clone());
+    drop(app);
+    finish_with_error(state, id, error)
+}
+
+pub(super) fn finish_with_error(
+    state: &SharedSessions,
+    id: OperationId,
+    error: Option<String>,
+) -> Option<(Submission, Option<String>)> {
+    let mut app = state.lock().expect("app state mutex is not poisoned");
     let mut submission = app.submitted_renames.remove(&id)?;
     let Some(window_id) = app.window_for_tab(submission.target.tab.tab_id) else {
         if let Some(message) = error {

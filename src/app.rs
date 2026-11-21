@@ -1453,6 +1453,29 @@ struct PendingFocus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingWebDavFocus {
+    connection_id: u64,
+    directory: String,
+    paths: Vec<String>,
+    action: PendingFocusAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebDavClipboardItem {
+    path: String,
+    name: String,
+    is_directory: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebDavClipboard {
+    connection_id: u64,
+    items: Vec<WebDavClipboardItem>,
+    cut: bool,
+    sequence: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingRenameUi {
     tab_id: TabId,
     request_id: RequestId,
@@ -1710,15 +1733,18 @@ struct AppState {
     rename_targets: HashMap<WindowId, actions::EntryTarget>,
     submitted_renames: HashMap<OperationId, rename_submission::Submission>,
     focus_after_refresh: HashMap<TabId, PendingFocus>,
+    webdav_focus_after_refresh: HashMap<TabId, PendingWebDavFocus>,
     pending_rename_ui: HashMap<WindowId, PendingRenameUi>,
     active_operation_directories: HashMap<PathBuf, usize>,
     deferred_watch_directories: HashSet<PathBuf>,
     pending_shell_creates: HashMap<WindowId, PendingShellCreate>,
     pending_permanent_delete: Option<(TabId, Vec<OperationItem>)>,
+    pending_webdav_delete: Option<(TabId, crate::domain::WebDavPlace, Vec<FileEntry>)>,
     pending_imported_network_location_remove: Option<NetworkLocation>,
     exit_after_cancel: bool,
     clipboard_has_files: bool,
     cut_paths: Vec<PathBuf>,
+    webdav_clipboard: Option<WebDavClipboard>,
     clipboard_sequence: Option<u32>,
     conflict_responses:
         HashMap<OperationId, mpsc::Sender<crate::domain::file_operations::ConflictDecision>>,
@@ -1929,15 +1955,18 @@ impl AppState {
             rename_targets: HashMap::new(),
             submitted_renames: HashMap::new(),
             focus_after_refresh: HashMap::new(),
+            webdav_focus_after_refresh: HashMap::new(),
             pending_rename_ui: HashMap::new(),
             active_operation_directories: HashMap::new(),
             deferred_watch_directories: HashSet::new(),
             pending_shell_creates: HashMap::new(),
             pending_permanent_delete: None,
+            pending_webdav_delete: None,
             pending_imported_network_location_remove: None,
             exit_after_cancel: false,
             clipboard_has_files: false,
             cut_paths: Vec::new(),
+            webdav_clipboard: None,
             clipboard_sequence: None,
             conflict_responses: HashMap::new(),
 
@@ -2958,9 +2987,22 @@ fn apply_progress_event_for_test(
 
 #[derive(Debug)]
 enum ClipboardRequest {
-    Write { paths: Vec<PathBuf>, cut: bool },
-    CancelCut { paths: Vec<PathBuf>, sequence: u32 },
-    ReadPaste { origin_tab: TabId, target: PathBuf },
+    Write {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
+    CancelCut {
+        paths: Vec<PathBuf>,
+        sequence: u32,
+    },
+    ReadPaste {
+        origin_tab: TabId,
+        target: PathBuf,
+    },
+    ReadWebDavPaste {
+        origin_tab: TabId,
+        target: crate::domain::WebDavPlace,
+    },
     Changed(u32),
 }
 #[derive(Debug)]
@@ -2974,6 +3016,11 @@ enum ClipboardEvent {
     Paste {
         origin_tab: TabId,
         result: Result<Option<(FileOperationKind, Vec<OperationItem>)>, String>,
+    },
+    WebDavPaste {
+        origin_tab: TabId,
+        target: crate::domain::WebDavPlace,
+        result: Result<Vec<PathBuf>, String>,
     },
     Changed {
         sequence: u32,
@@ -3442,6 +3489,7 @@ pub fn run(
         &conflict_ui,
         &exit_ui,
         operation_sender.clone(),
+        request_sender.clone(),
         scoped_state.clone(),
     );
     wire_network_login_window(
@@ -3462,8 +3510,13 @@ pub fn run(
         &exit_ui,
         state.clone(),
     );
-    let _operation_timer =
-        wire_operation_window(&ui, &operation_ui, operation_sender.clone(), state.clone());
+    let _operation_timer = wire_operation_window(
+        &ui,
+        &operation_ui,
+        &conflict_ui,
+        operation_sender.clone(),
+        state.clone(),
+    );
     start_event_pump(
         &ui,
         event_receiver,
@@ -3644,8 +3697,12 @@ pub fn run(
             start_late_shell_select_pump(receiver, state.clone(), context);
         }
     }
-    let drag_drop_target_timer =
-        wire_native_drag_drop(&ui, operation_sender.clone(), scoped_state.clone());
+    let drag_drop_target_timer = wire_native_drag_drop(
+        &ui,
+        operation_sender.clone(),
+        request_sender.clone(),
+        scoped_state.clone(),
+    );
     let directory_watch_timer = start_directory_watchers(request_sender.clone(), state.clone());
     let drive_capacity_timer = start_drive_capacity_timer(state.clone());
     let (accent_watcher, accent_receiver) =
@@ -4702,7 +4759,12 @@ fn install_app_window_at(
         state.clone(),
     );
     wire_window_controls(&ui);
-    let native_drop_timer = wire_native_drag_drop(&ui, senders.operation.clone(), scoped.clone());
+    let native_drop_timer = wire_native_drag_drop(
+        &ui,
+        senders.operation.clone(),
+        senders.directory.clone(),
+        scoped.clone(),
+    );
     if refresh_before_show {
         refresh_ui(&ui, &scoped);
     }
@@ -5285,6 +5347,36 @@ fn request_clipboard_write(
     sender: &mpsc::Sender<ClipboardRequest>,
     cut: bool,
 ) {
+    let webdav_handled = state.lock().ok().is_some_and(|mut app| {
+        let Some(place) = app
+            .window(state.window_id)
+            .and_then(|window| window.tabs.get(&window.active_tab))
+            .and_then(|tab| tab.visible_location())
+            .and_then(NavigationLocation::webdav_place)
+            .cloned()
+        else {
+            return false;
+        };
+        let items = webdav_ui::clipboard_items_from_selection(&app);
+        if !items.is_empty() {
+            let sequence = platform::windows::clipboard::sequence_number();
+            app.clipboard_sequence = Some(sequence);
+            app.webdav_clipboard = Some(WebDavClipboard {
+                connection_id: place.connection_id,
+                items,
+                cut,
+                sequence,
+            });
+        }
+        true
+    });
+    if webdav_handled {
+        refresh_all_windows(
+            &state.shared,
+            RefreshRegions::CONTENT | RefreshRegions::STATUS,
+        );
+        return;
+    }
     let paths = state
         .lock()
         .map(|app| {
@@ -5323,20 +5415,92 @@ fn request_cancel_clipboard_cut(
     }
 }
 
-fn request_clipboard_paste(state: &WindowSessions, sender: &mpsc::Sender<ClipboardRequest>) {
-    let target =
-        state
-            .lock()
-            .ok()
-            .and_then(|mut app| match active_write_target(&app, state.window_id) {
-                Ok(target) => Some(target),
-                Err(message) => {
+fn request_clipboard_paste(
+    state: &WindowSessions,
+    sender: &mpsc::Sender<ClipboardRequest>,
+    directory_sender: &mpsc::Sender<DirectoryRequest>,
+) {
+    enum PasteRoute {
+        Local(TabId, PathBuf),
+        WebDavInternal(
+            TabId,
+            crate::domain::WebDavPlace,
+            Vec<webdav_ui::RemoteSourceSpec>,
+            bool,
+        ),
+        WebDavExternal(TabId, crate::domain::WebDavPlace),
+    }
+
+    let route = state.lock().ok().and_then(|mut app| {
+        let window = app.window(state.window_id)?;
+        let tab_id = window.active_tab;
+        let tab = window.tabs.get(&tab_id)?;
+        if let Some(place) = tab
+            .visible_location()
+            .and_then(NavigationLocation::webdav_place)
+            .cloned()
+        {
+            let windows_seq = platform::windows::clipboard::sequence_number();
+            if let Some(clipboard) = app
+                .webdav_clipboard
+                .clone()
+                .filter(|cb| !cb.items.is_empty() && cb.sequence == windows_seq)
+            {
+                if clipboard.connection_id != place.connection_id {
+                    let message = match app.language {
+                        Language::Chinese => "无法在不同 WebDAV 位置之间直接复制或移动",
+                        Language::English => {
+                            "Cannot copy or move directly across different WebDAV locations"
+                        }
+                    }
+                    .to_owned();
                     app.operation_errors.push(message);
-                    None
+                    return None;
                 }
-            });
-    if let Some((origin_tab, target)) = target {
-        let _ = sender.send(ClipboardRequest::ReadPaste { origin_tab, target });
+                let sources = clipboard
+                    .items
+                    .into_iter()
+                    .map(|item| webdav_ui::RemoteSourceSpec {
+                        path: item.path,
+                        name: item.name,
+                        is_directory: item.is_directory,
+                    })
+                    .collect();
+                return Some(PasteRoute::WebDavInternal(
+                    tab_id,
+                    place,
+                    sources,
+                    clipboard.cut,
+                ));
+            }
+            return Some(PasteRoute::WebDavExternal(tab_id, place));
+        }
+        match active_write_target(&app, state.window_id) {
+            Ok((tab_id, target)) => Some(PasteRoute::Local(tab_id, target)),
+            Err(message) => {
+                app.operation_errors.push(message);
+                None
+            }
+        }
+    });
+    match route {
+        Some(PasteRoute::Local(origin_tab, target)) => {
+            let _ = sender.send(ClipboardRequest::ReadPaste { origin_tab, target });
+        }
+        Some(PasteRoute::WebDavInternal(origin_tab, place, sources, is_move)) => {
+            webdav_ui::start_copy_or_move(
+                state.shared.clone(),
+                directory_sender.clone(),
+                origin_tab,
+                place,
+                sources,
+                is_move,
+            );
+        }
+        Some(PasteRoute::WebDavExternal(origin_tab, target)) => {
+            let _ = sender.send(ClipboardRequest::ReadWebDavPaste { origin_tab, target });
+        }
+        None => {}
     }
 }
 fn set_view_mode(state: &WindowSessions, mode: ViewMode) {
@@ -5567,6 +5731,7 @@ fn rename_validation_message(
 fn submit_rename(
     state: &WindowSessions,
     sender: &mpsc::Sender<FileOperationRequest>,
+    directory_sender: &mpsc::Sender<DirectoryRequest>,
     name: &str,
 ) -> Result<Option<OperationId>, String> {
     let (target, language) = {
@@ -5586,14 +5751,30 @@ fn submit_rename(
             .action_error("entry-unavailable")
             .to_owned()
     })?;
-    let unchanged = state.lock().ok().is_some_and(|app| {
-        app.tab(target.tab.tab_id)
-            .filter(|tab| tab.latest_request() == target.tab.request_id)
-            .and_then(|tab| tab.visible_entry(target.entry_id))
-            .is_some_and(|entry| entry.original_name == std::ffi::OsStr::new(name))
+    let remote_entry = state.lock().ok().and_then(|app| {
+        let tab = app.tab(target.tab.tab_id)?;
+        (tab.latest_request() == target.tab.request_id).then_some(())?;
+        let entry = tab.visible_entry(target.entry_id)?;
+        Some((
+            entry.original_name == std::ffi::OsStr::new(name),
+            entry.webdav.clone(),
+            entry.kind == crate::domain::EntryKind::Directory,
+        ))
     });
-    if unchanged {
-        return Ok(None);
+    if let Some((unchanged, webdav, is_directory)) = remote_entry {
+        if unchanged {
+            return Ok(None);
+        }
+        if let Some(identity) = webdav {
+            return webdav_ui::start_rename(
+                state.shared.clone(),
+                directory_sender.clone(),
+                identity,
+                is_directory,
+                name,
+            )
+            .map(Some);
+        }
     }
     let receipt = actions::rename(&state.shared, sender, target, name.into())
         .map_err(|error| Texts::new(language).action_error(error.code()).to_owned())?;
@@ -5620,11 +5801,63 @@ fn request_permanent_delete(
     ui: &AppWindow,
     delete_ui: &ConfirmationWindow,
 ) {
+    let remote_pending = state.lock().ok().and_then(|app| {
+        let window = app.window(state.window_id)?;
+        let tab = window.tabs.get(&window.active_tab)?;
+        let place = tab
+            .visible_location()
+            .and_then(NavigationLocation::webdav_place)
+            .cloned()?;
+        let entries = webdav_ui::selected_remote_entries(&app)?;
+        Some((tab.id, place, entries, app.language))
+    });
+    if let Some((tab_id, place, entries, language)) = remote_pending {
+        if let Ok(mut app) = state.lock() {
+            app.pending_permanent_delete = None;
+            app.pending_imported_network_location_remove = None;
+            app.pending_webdav_delete = Some((tab_id, place, entries));
+        }
+        delete_ui.set_kind(0);
+        let (title, detail, primary) = match language {
+            Language::Chinese => (
+                "永久删除远端项目？",
+                "此操作将在 WebDAV 服务器上永久删除所选项目，不会进入 Windows 回收站，也无法撤销。",
+                "永久删除",
+            ),
+            Language::English => (
+                "Permanently delete remote items?",
+                "This will permanently delete the selected items from the WebDAV server. They will not go to the Windows Recycle Bin and cannot be undone.",
+                "Delete",
+            ),
+        };
+        delete_ui.set_title_text(title.into());
+        delete_ui.set_detail_text(detail.into());
+        delete_ui.set_primary_text(primary.into());
+        show_confirmation_window(ui, None, delete_ui);
+        return;
+    }
     let pending = pending_permanent_delete(state);
     if pending.is_none() {
         return;
     }
+    let language = state
+        .lock()
+        .map(|app| app.language)
+        .unwrap_or(Language::Chinese);
+    let (title, detail, primary) = match language {
+        Language::Chinese => ("永久删除所选项目？", "此操作无法撤销。", "删除"),
+        Language::English => (
+            "Permanently delete selected items?",
+            "This action cannot be undone.",
+            "Delete",
+        ),
+    };
+    delete_ui.set_kind(0);
+    delete_ui.set_title_text(title.into());
+    delete_ui.set_detail_text(detail.into());
+    delete_ui.set_primary_text(primary.into());
     if let Ok(mut app) = state.lock() {
+        app.pending_webdav_delete = None;
         app.pending_permanent_delete = pending;
     }
     platform::windows::window_trace::log_diagnostic(
@@ -8874,6 +9107,7 @@ enum DraggedEntry {
         identity: crate::domain::WebDavEntry,
         name: String,
         size: Option<u64>,
+        is_directory: bool,
     },
 }
 
@@ -8988,16 +9222,15 @@ impl FileDragGesture {
             };
             selected
                 .into_iter()
-                .filter(|entry| {
-                    entry.webdav.is_some() && entry.kind == crate::domain::EntryKind::File
-                })
+                .filter(|entry| entry.webdav.is_some())
                 .filter_map(|entry| {
                     let identity = entry.webdav.clone()?;
                     Some(DraggedEntry::Remote {
                         id: entry.id,
                         identity,
-                        name: entry.display_name.clone(),
+                        name: entry.original_name.to_string_lossy().into_owned(),
                         size: entry.size_bytes,
+                        is_directory: entry.kind == crate::domain::EntryKind::Directory,
                     })
                 })
                 .collect()
@@ -9121,23 +9354,40 @@ fn wire_internal_drag_drop(
             .iter()
             .all(|entry| matches!(entry, DraggedEntry::Remote { .. }))
         {
-            let files = drag
-                .entries
-                .iter()
-                .filter_map(|entry| match entry {
+            let remote_payload = webdav_ui::remote_drag_payload_for_entries(&drag.entries);
+            let all_files = drag.entries.iter().all(|entry| {
+                matches!(
+                    entry,
                     DraggedEntry::Remote {
-                        name,
-                        size,
-                        identity,
+                        is_directory: false,
                         ..
-                    } => Some((name.clone(), *size, identity.clone())),
-                    DraggedEntry::Local(_, _) => None,
-                })
-                .collect::<Vec<_>>();
-            let prepared = state
-                .lock()
-                .ok()
-                .and_then(|app| webdav_ui::prepare_remote_drag(&app, &files));
+                    }
+                )
+            });
+            let files = if all_files {
+                drag.entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        DraggedEntry::Remote {
+                            name,
+                            size,
+                            identity,
+                            ..
+                        } => Some((name.clone(), *size, identity.clone())),
+                        DraggedEntry::Local(_, _) => None,
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let prepared = if files.is_empty() {
+                Some(Vec::new())
+            } else {
+                state
+                    .lock()
+                    .ok()
+                    .and_then(|app| webdav_ui::prepare_remote_drag(&app, &files))
+            };
             ui.invoke_release_internal_drag_pointer();
             ui.set_drop_hover_entry_id(-1);
             let Some(prepared) = prepared else {
@@ -9155,16 +9405,20 @@ fn wire_internal_drag_drop(
                     open: file.open,
                 })
                 .collect();
-            match run_outbound_ole(&ui, || {
-                platform::windows::drag_drop::begin_virtual_outbound_drag(files)
-            }) {
-                Ok(_) => {}
-                Err(error) => {
-                    if let Ok(mut app) = state.lock() {
-                        app.operation_errors
-                            .push(format!("outbound drag failed: {error}"));
-                    }
-                }
+            let result = if let Some(remote_payload) = remote_payload {
+                run_outbound_ole(&ui, || {
+                    platform::windows::drag_drop::begin_webdav_outbound_drag(files, remote_payload)
+                })
+            } else {
+                run_outbound_ole(&ui, || {
+                    platform::windows::drag_drop::begin_virtual_outbound_drag(files)
+                })
+            };
+            if let Err(error) = result
+                && let Ok(mut app) = state.lock()
+            {
+                app.operation_errors
+                    .push(format!("outbound drag failed: {error}"));
             }
             return true;
         }
@@ -11153,11 +11407,21 @@ fn selected_right_drop(
         return Err("拖放来源不允许所选操作".to_owned());
     }
     let validation_key_state = key_state | if intent.right_button { 2 } else { 0 };
-    let (validated, reason) = platform::windows::drag_drop::negotiate_target_effect(
-        &intent.paths,
-        Some(&intent.target),
-        validation_key_state,
-    );
+    let (validated, reason) = if intent.remote_sources.is_some() {
+        platform::windows::drag_drop::negotiate_webdav_drag_effect(
+            intent.remote_sources.as_ref(),
+            &intent.paths,
+            Some(&intent.target),
+            intent.allowed_effects,
+            validation_key_state,
+        )
+    } else {
+        platform::windows::drag_drop::negotiate_target_effect(
+            &intent.paths,
+            Some(&intent.target),
+            validation_key_state,
+        )
+    };
     if reason.is_some() || validated != effect {
         return Err("所选拖放操作未通过路径保护".to_owned());
     }
@@ -11171,12 +11435,57 @@ fn dispatch_drop_operation(
     origin_tab: TabId,
     state: SharedSessions,
     operation_sender: mpsc::Sender<FileOperationRequest>,
+    directory_sender: mpsc::Sender<DirectoryRequest>,
 ) {
     crate::operation_audit::record(
         "drop_dispatch",
         format!("tab={origin_tab:?} intent={intent:?}"),
     );
     let staging_root = intent.staging_root.clone();
+    if let platform::windows::drag_drop::DropTarget::RemoteDirectory(remote) = intent.target.clone()
+    {
+        let place = crate::domain::WebDavPlace {
+            connection_id: remote.connection_id,
+            revision: remote.revision,
+            root: remote.root,
+            path: remote.path,
+        };
+        if let Some(remote_sources) = intent.remote_sources {
+            let is_move = intent.effect == platform::windows::drag_drop::DropEffect::Move;
+            let sources = remote_sources
+                .items
+                .into_iter()
+                .map(|item| webdav_ui::RemoteSourceSpec {
+                    path: item.path,
+                    name: item.name,
+                    is_directory: item.is_directory,
+                })
+                .collect();
+            let _ = slint::invoke_from_event_loop(move || {
+                webdav_ui::start_copy_or_move(
+                    state,
+                    directory_sender,
+                    origin_tab,
+                    place,
+                    sources,
+                    is_move,
+                );
+            });
+        } else {
+            let paths = intent.paths;
+            let _ = slint::invoke_from_event_loop(move || {
+                webdav_ui::start_upload_paths(
+                    state,
+                    directory_sender,
+                    origin_tab,
+                    place,
+                    paths,
+                    staging_root,
+                );
+            });
+        }
+        return;
+    }
     thread::spawn(move || match prepare_drop_operation(intent) {
         Ok(PreparedDrop::Operation(kind, items)) => {
             let _ = slint::invoke_from_event_loop(move || {
@@ -11254,6 +11563,7 @@ fn submit_quick_access_change(state: SharedSessions, path: PathBuf, pin: bool) {
 fn wire_native_drag_drop(
     ui: &AppWindow,
     operation_sender: mpsc::Sender<FileOperationRequest>,
+    directory_sender: mpsc::Sender<DirectoryRequest>,
     state: WindowSessions,
 ) -> slint::Timer {
     use std::cell::Cell;
@@ -11325,20 +11635,46 @@ fn wire_native_drag_drop(
                     let hovered = drag
                         .target
                         .as_deref()
-                        .and_then(|path| {
+                        .and_then(|target_str| {
+                            if let Some(rest) = target_str.strip_prefix("webdav:")
+                                && let Some((conn_str, remote_path)) = rest.split_once(':')
+                                && let Ok(conn_id) = conn_str.parse::<u64>()
+                            {
+                                return snapshot
+                                    .remote_folder_rows
+                                    .iter()
+                                    .find(|row| {
+                                        row.target.connection_id == conn_id
+                                            && row.target.path == remote_path
+                                    })
+                                    .and_then(|row| {
+                                        state_for_target.lock().ok().and_then(|app| {
+                                            app.active()
+                                                .visible_entries()
+                                                .iter()
+                                                .find(|entry| {
+                                                    entry.webdav.as_ref().is_some_and(|w| {
+                                                        w.connection_id == row.target.connection_id
+                                                            && w.path == row.target.path
+                                                    })
+                                                })
+                                                .map(|entry| entry.id.0 as i32)
+                                        })
+                                    });
+                            }
                             snapshot
                                 .folder_rows
                                 .iter()
-                                .find(|row| row.path == Path::new(path))
-                        })
-                        .and_then(|row| {
-                            state_for_target.lock().ok().and_then(|app| {
-                                app.active()
-                                    .visible_entries()
-                                    .iter()
-                                    .find(|entry| entry.path.matches(&row.path))
-                                    .map(|entry| entry.id.0 as i32)
-                            })
+                                .find(|row| row.path == Path::new(target_str))
+                                .and_then(|row| {
+                                    state_for_target.lock().ok().and_then(|app| {
+                                        app.active()
+                                            .visible_entries()
+                                            .iter()
+                                            .find(|entry| entry.path.matches(&row.path))
+                                            .map(|entry| entry.id.0 as i32)
+                                    })
+                                })
                         })
                         .unwrap_or(-1);
                     ui.set_drop_hover_entry_id(hovered);
@@ -11350,6 +11686,7 @@ fn wire_native_drag_drop(
 
     let state_for_choice = state.clone();
     let operation_for_choice = operation_sender.clone();
+    let directory_for_choice = directory_sender.clone();
     ui.on_choose_drop_effect(move |choice| {
         let pending = state_for_choice
             .lock()
@@ -11365,6 +11702,7 @@ fn wire_native_drag_drop(
                 origin_tab,
                 state_for_choice.shared.clone(),
                 operation_for_choice.clone(),
+                directory_for_choice.clone(),
             ),
             Ok(None) => platform::windows::drag_drop::discard_drop_staging(staging_root),
             Err(error) => {
@@ -11462,6 +11800,7 @@ fn wire_native_drag_drop(
                         origin_tab,
                         state.shared.clone(),
                         operation_sender.clone(),
+                        directory_sender.clone(),
                     );
                 } else {
                     platform::windows::drag_drop::discard_drop_staging(staging_root);
@@ -11516,7 +11855,19 @@ fn drop_target_snapshot(
     if tab.kind != TabKind::Files || tab.load_state != LoadState::Complete {
         return None;
     }
-    let current = tab.visible_path()?.to_path_buf();
+    let current = tab.visible_path().map(Path::to_path_buf);
+    let current_remote = tab
+        .visible_location()
+        .and_then(NavigationLocation::webdav_place)
+        .map(|place| platform::windows::drag_drop::RemoteDropTarget {
+            connection_id: place.connection_id,
+            revision: place.revision,
+            root: place.root.clone(),
+            path: place.path.clone(),
+        });
+    if current.is_none() && current_remote.is_none() {
+        return None;
+    }
     let hwnd = native_window_handle(ui);
     let (left, top, _right, bottom) =
         platform::windows::drag_drop::client_screen_rect(hwnd).ok()?;
@@ -11560,51 +11911,81 @@ fn drop_target_snapshot(
             file_row_height(view_mode) as u64,
         )
     });
-    let folder_rows = tab
+    let mut folder_rows = Vec::new();
+    let mut remote_folder_rows = Vec::new();
+    for entry in tab
         .visible_entries()
         .iter()
         .filter(|entry| entry.kind == crate::domain::EntryKind::Directory)
-        .filter_map(|entry| {
-            let (visual_row, column) = if let Some(projection) = icon_projection.as_ref() {
-                let position = projection.entry_position(entry.id)?;
-                (position.row_index, position.column_index)
-            } else {
-                (list_projection.as_ref()?.entry_position(entry.id)?, 0)
-            };
-            let row_start = if let Some(projection) = icon_projection.as_ref() {
-                projection.offsets.row_start(visual_row)? as f32
-            } else {
-                list_projection.as_ref()?.offsets.row_start(visual_row)? as f32
-            };
-            let row_top = top + list_top + (row_start * scale - viewport).round() as i32;
-            let row_bottom = row_top + row_height.round() as i32;
-            let card = file_layout_geometry(view_mode);
-            let item_left = if card.grid {
-                left + list_left
-                    + (16.0 * scale).round() as i32
-                    + (column as f32 * (card.card_width + 8.0) * scale).round() as i32
-            } else {
-                target_left
-            };
-            let item_right = if card.grid {
-                item_left + (card.card_width * scale).round() as i32
-            } else {
-                target_right
-            };
-            (item_right > item_left && row_bottom > top + list_top && row_top < bottom).then(|| {
-                platform::windows::drag_drop::FolderDropTarget {
-                    left: item_left,
-                    top: row_top,
-                    right: item_right,
-                    bottom: row_bottom.min(bottom),
-                    path: entry.path(),
-                }
-            })
-        })
-        .collect();
+    {
+        let Some((visual_row, column)) = (if let Some(projection) = icon_projection.as_ref() {
+            projection
+                .entry_position(entry.id)
+                .map(|position| (position.row_index, position.column_index))
+        } else {
+            list_projection
+                .as_ref()
+                .and_then(|p| p.entry_position(entry.id))
+                .map(|row| (row, 0))
+        }) else {
+            continue;
+        };
+        let Some(row_start) = (if let Some(projection) = icon_projection.as_ref() {
+            projection.offsets.row_start(visual_row).map(|v| v as f32)
+        } else {
+            list_projection
+                .as_ref()
+                .and_then(|p| p.offsets.row_start(visual_row))
+                .map(|v| v as f32)
+        }) else {
+            continue;
+        };
+        let row_top = top + list_top + (row_start * scale - viewport).round() as i32;
+        let row_bottom = row_top + row_height.round() as i32;
+        let card = file_layout_geometry(view_mode);
+        let item_left = if card.grid {
+            left + list_left
+                + (16.0 * scale).round() as i32
+                + (column as f32 * (card.card_width + 8.0) * scale).round() as i32
+        } else {
+            target_left
+        };
+        let item_right = if card.grid {
+            item_left + (card.card_width * scale).round() as i32
+        } else {
+            target_right
+        };
+        if !(item_right > item_left && row_bottom > top + list_top && row_top < bottom) {
+            continue;
+        }
+        if let Some(identity) = entry.webdav.as_ref() {
+            remote_folder_rows.push(platform::windows::drag_drop::RemoteFolderDropTarget {
+                left: item_left,
+                top: row_top,
+                right: item_right,
+                bottom: row_bottom.min(bottom),
+                target: platform::windows::drag_drop::RemoteDropTarget {
+                    connection_id: identity.connection_id,
+                    revision: identity.revision,
+                    root: identity.root.clone(),
+                    path: identity.path.clone(),
+                },
+            });
+        } else if current.is_some() {
+            folder_rows.push(platform::windows::drag_drop::FolderDropTarget {
+                left: item_left,
+                top: row_top,
+                right: item_right,
+                bottom: row_bottom.min(bottom),
+                path: entry.path(),
+            });
+        }
+    }
     Some(platform::windows::drag_drop::DropTargetSnapshot {
-        current: Some(current),
+        current,
         folder_rows,
+        current_remote,
+        remote_folder_rows,
         quick_access_pin: {
             let left_px = left + (ui.get_quick_access_drop_left() * scale).round() as i32;
             let top_px = top + (ui.get_quick_access_drop_top() * scale).round() as i32;
@@ -11786,6 +12167,7 @@ fn configure_confirmation_window(ui: &ConfirmationWindow) {
     configure_secondary_dialog_window(ui);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wire_confirmation_windows(
     ui: &AppWindow,
     operation_ui: &OperationWindow,
@@ -11793,6 +12175,7 @@ fn wire_confirmation_windows(
     conflict_ui: &ConfirmationWindow,
     exit_ui: &ConfirmationWindow,
     operation_sender: mpsc::Sender<FileOperationRequest>,
+    directory_sender: mpsc::Sender<DirectoryRequest>,
     state: WindowSessions,
 ) {
     for confirmation in [delete_ui, conflict_ui, exit_ui] {
@@ -11805,6 +12188,7 @@ fn wire_confirmation_windows(
         let demo_mode = delete_weak.upgrade().is_some_and(|ui| ui.get_demo_mode());
         if !demo_mode && let Ok(mut app) = state_for_delete.lock() {
             app.pending_permanent_delete = None;
+            app.pending_webdav_delete = None;
             app.pending_imported_network_location_remove = None;
         }
         if let Some(ui) = delete_weak.upgrade() {
@@ -11814,6 +12198,7 @@ fn wire_confirmation_windows(
     let delete_weak = delete_ui.as_weak();
     let state_for_delete = state.clone();
     let sender_for_delete = operation_sender.clone();
+    let dir_sender_for_delete = directory_sender.clone();
     delete_ui.on_primary_action(move || {
         if delete_weak.upgrade().is_some_and(|ui| ui.get_demo_mode()) {
             if let Some(ui) = delete_weak.upgrade() {
@@ -11821,11 +12206,12 @@ fn wire_confirmation_windows(
             }
             return;
         }
-        let (pending, imported_remove) = state_for_delete
+        let (pending, webdav_pending, imported_remove) = state_for_delete
             .lock()
             .map(|mut app| {
                 (
                     app.pending_permanent_delete.take(),
+                    app.pending_webdav_delete.take(),
                     app.pending_imported_network_location_remove.take(),
                 )
             })
@@ -11848,6 +12234,15 @@ fn wire_confirmation_windows(
             });
             return;
         }
+        if let Some((_tab_id, place, entries)) = webdav_pending {
+            webdav_ui::start_delete(
+                state_for_delete.shared.clone(),
+                dir_sender_for_delete.clone(),
+                place,
+                entries,
+            );
+            return;
+        }
         if let Some((origin_tab, items)) = pending {
             submit_delete_items(
                 &state_for_delete,
@@ -11864,15 +12259,19 @@ fn wire_confirmation_windows(
             action,
             apply_to_all,
         };
-        if let Ok(mut app) = state.lock()
-            && let Ok(operation_id) = operation_id.parse::<u64>()
-        {
-            let id = OperationId(operation_id);
-            if let Some(task) = app.operations.task_mut(id) {
-                let _ = task.resolve_conflict(decision);
+        if let Ok(operation_id) = operation_id.parse::<u64>() {
+            if webdav_ui::is_remote_operation_id(operation_id) {
+                let _ = webdav_ui::resolve_conflict(operation_id, decision);
+                return;
             }
-            if let Some(response) = app.conflict_responses.remove(&id) {
-                let _ = response.send(decision);
+            if let Ok(mut app) = state.lock() {
+                let id = OperationId(operation_id);
+                if let Some(task) = app.operations.task_mut(id) {
+                    let _ = task.resolve_conflict(decision);
+                }
+                if let Some(response) = app.conflict_responses.remove(&id) {
+                    let _ = response.send(decision);
+                }
             }
         }
     };
@@ -12012,6 +12411,7 @@ fn wire_confirmation_windows(
                 }
             }
         }
+        webdav_ui::cancel_all();
         if let Some(exit_ui) = exit_weak.upgrade() {
             let _ = exit_ui.hide();
         }
@@ -12029,6 +12429,7 @@ fn wire_confirmation_windows(
         if !state_for_exit
             .lock()
             .is_ok_and(|app| app.operations.has_active_tasks())
+            && !webdav_ui::has_active_transfer()
         {
             hide_all_app_windows();
         }
@@ -12618,6 +13019,7 @@ fn position_window_centered<T: slint::ComponentHandle>(
 fn wire_operation_window(
     ui: &AppWindow,
     operation_ui: &OperationWindow,
+    conflict_ui: &ConfirmationWindow,
     operation_sender: mpsc::Sender<FileOperationRequest>,
     state: SharedSessions,
 ) -> slint::Timer {
@@ -12630,6 +13032,7 @@ fn wire_operation_window(
             "operation-window-hide-requested",
             "source=window-close",
         );
+        webdav_ui::dismiss_finished_transfers();
         if operation_weak.upgrade().is_none() {
             platform::windows::window_trace::log_diagnostic(
                 "operation-window-hide-failed",
@@ -12703,6 +13106,7 @@ fn wire_operation_window(
     wire_operation_window_opener(ui, operation_ui, state.clone());
 
     let operation_weak = operation_ui.as_weak();
+    let conflict_weak = conflict_ui.as_weak();
     let ui_weak = ui.as_weak();
     let state_for_auto_open = state.clone();
     let mut shown_notifications = HashSet::new();
@@ -12715,15 +13119,32 @@ fn wire_operation_window(
                 return;
             };
             webdav_ui::prune_finished_transfers();
+            if let Some((job_id, source, destination)) = webdav_ui::take_pending_conflict()
+                && let Some(conflict_ui) = conflict_weak.upgrade()
+                && let Some(ui) = ui_weak.upgrade()
+            {
+                conflict_ui.set_operation_id(job_id.to_string().into());
+                conflict_ui.set_source_text(source.into());
+                conflict_ui.set_destination_text(destination.into());
+                conflict_ui.set_apply_all(false);
+                show_confirmation_window(&ui, Some(&operation_ui), &conflict_ui);
+            }
             if webdav_ui::has_transfer() {
                 refresh_operation_badges(&state_for_auto_open);
                 refresh_operation_window(&operation_ui, &state_for_auto_open);
-                if webdav_ui::has_active_transfer() && !operation_ui.window().is_visible() {
+                if webdav_ui::should_auto_open_operation_window()
+                    && !operation_ui.window().is_visible()
+                {
                     if let Some(ui) = ui_weak.upgrade() {
                         position_window_centered(&ui, None, &operation_ui);
                     }
                     let _ = operation_ui.show();
                 }
+            } else if state_for_auto_open
+                .lock()
+                .is_ok_and(|app| app.exit_after_cancel && !app.operations.has_active_tasks())
+            {
+                hide_all_app_windows();
             }
             let removed = state_for_auto_open
                 .lock()
@@ -12734,13 +13155,15 @@ fn wire_operation_window(
                     )
                 })
                 .unwrap_or_default();
-            if removed > 0 {
+            if removed > 0 || !webdav_ui::has_transfer() {
                 refresh_operation_badges(&state_for_auto_open);
-                refresh_operation_window(&operation_ui, &state_for_auto_open);
+                if operation_ui.window().is_visible() {
+                    refresh_operation_window(&operation_ui, &state_for_auto_open);
+                }
                 let should_close = state_for_auto_open
                     .lock()
                     .is_ok_and(|app| should_close_operation_window(&app));
-                if should_close {
+                if should_close && operation_ui.window().is_visible() {
                     let _ = operation_ui.hide();
                 }
             }
@@ -12811,6 +13234,9 @@ fn wire_operation_window_opener(
 
 fn should_close_conflict_window(operation_id: &str, app: &AppState) -> bool {
     operation_id.parse::<u64>().ok().is_some_and(|id| {
+        if webdav_ui::is_remote_operation_id(id) {
+            return false;
+        }
         app.operations.task(OperationId(id)).is_none_or(|task| {
             task.state != OperationState::WaitingConflict || task.cancellation.is_cancelled()
         })
@@ -12818,7 +13244,7 @@ fn should_close_conflict_window(operation_id: &str, app: &AppState) -> bool {
 }
 
 fn should_close_operation_window(app: &AppState) -> bool {
-    !app.operations.iter().any(operation_task_has_visible_row)
+    !app.operations.iter().any(operation_task_has_visible_row) && !webdav_ui::has_transfer()
 }
 
 fn pending_operation_window_notifications(
@@ -13405,6 +13831,15 @@ fn spawn_clipboard_worker() -> (
                         })
                         .map_err(|error| error.to_string()),
                 },
+                ClipboardRequest::ReadWebDavPaste { origin_tab, target } => {
+                    ClipboardEvent::WebDavPaste {
+                        origin_tab,
+                        target,
+                        result: platform::windows::clipboard::read_file_list()
+                            .map(|clipboard| clipboard.map(|c| c.paths).unwrap_or_default())
+                            .map_err(|error| error.to_string()),
+                    }
+                }
             };
             let _ = event_sender.send(event);
         }
@@ -13895,11 +14330,30 @@ fn start_clipboard_event_pump(
                     | ClipboardEvent::Paste {
                         result: Err(error), ..
                     }
+                    | ClipboardEvent::WebDavPaste {
+                        result: Err(error), ..
+                    }
                     | ClipboardEvent::Changed {
                         result: Err(error), ..
                     } => {
                         if let Ok(mut app) = state.lock() {
                             app.operation_errors.push(error);
+                        }
+                    }
+                    ClipboardEvent::WebDavPaste {
+                        origin_tab,
+                        target,
+                        result: Ok(paths),
+                    } => {
+                        if !paths.is_empty() {
+                            webdav_ui::start_upload_paths(
+                                state.clone(),
+                                directory_sender.clone(),
+                                origin_tab,
+                                target,
+                                paths,
+                                None,
+                            );
                         }
                     }
                     ClipboardEvent::Paste {
@@ -14013,6 +14467,9 @@ fn apply_clipboard_snapshot(
     }
     app.clipboard_sequence = Some(sequence);
     app.clipboard_has_files = snapshot.is_some();
+    if snapshot.is_some() {
+        app.webdav_clipboard = None;
+    }
     let preserves_cut = snapshot.as_ref().is_some_and(|clipboard| {
         clipboard.operation == platform::windows::clipboard::ClipboardOperation::Move
             && clipboard.paths == app.cut_paths
@@ -14630,7 +15087,8 @@ fn start_file_operation_event_pump(
                         .is_ok_and(|app| app.operations.has_active_tasks());
                     let has_rows = state
                         .lock()
-                        .is_ok_and(|app| app.operations.iter().next().is_some());
+                        .is_ok_and(|app| app.operations.iter().next().is_some())
+                        || webdav_ui::has_transfer();
                     if !has_active && !has_attention && !has_rows {
                         let _ = operation_ui.hide();
                     }
@@ -15582,6 +16040,7 @@ fn apply_event(state: &SharedSessions, event: DirectoryEvent) -> DirectoryEventC
             path,
             incomplete,
         } => {
+            let current_path = path.clone();
             let location = NavigationLocation::WebDav(crate::domain::WebDavPlace {
                 connection_id,
                 revision,
@@ -15591,8 +16050,61 @@ fn apply_event(state: &SharedSessions, event: DirectoryEvent) -> DirectoryEventC
             let language = app.language;
             let preference = app.default_directory_view;
             let warning = incomplete.map(|detail| webdav_incomplete_text(language, &detail));
-            if let Some(tab) = app.tab_mut(tab_id) {
-                tab.finish_remote_directory(request_id, location, preference, warning);
+            let accepted = app.tab_mut(tab_id).is_some_and(|tab| {
+                tab.finish_remote_directory(request_id, location, preference, warning)
+            });
+            if accepted
+                && let Some(focus) = app.webdav_focus_after_refresh.remove(&tab_id)
+                && focus.connection_id == connection_id
+                && focus.directory == current_path
+            {
+                let ids = app
+                    .tab(tab_id)
+                    .map(|tab| {
+                        focus
+                            .paths
+                            .iter()
+                            .filter_map(|target_path| {
+                                tab.entries
+                                    .iter()
+                                    .find(|entry| {
+                                        entry.webdav.as_ref().is_some_and(|w| {
+                                            w.connection_id == connection_id
+                                                && &w.path == target_path
+                                        })
+                                    })
+                                    .map(|entry| entry.id)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if let Some(focused) = ids.last().copied()
+                    && let Some(tab) = app.tab_mut(tab_id)
+                {
+                    tab.selected = ids.into();
+                    tab.focused = Some(focused);
+                    tab.selection_anchor = Some(focused);
+                }
+                if let PendingFocusAction::Rename { window_id } = focus.action
+                    && app
+                        .window(window_id)
+                        .is_some_and(|window| window.active_tab == tab_id)
+                    && let Some(entry) = app
+                        .tab(tab_id)
+                        .and_then(|tab| tab.focused.and_then(|id| tab.visible_entry(id).cloned()))
+                {
+                    let (input, selection_end) = rename_input_for_entry(&entry);
+                    app.pending_rename_ui.insert(
+                        window_id,
+                        PendingRenameUi {
+                            tab_id,
+                            request_id,
+                            entry_id: entry.id,
+                            input,
+                            selection_end,
+                        },
+                    );
+                }
             }
         }
     }
@@ -19704,7 +20216,7 @@ fn file_row(
         texts,
         tab.selected.contains(&entry.id),
         tab.focused == Some(entry.id),
-        app.cut_paths.contains(&entry.path()),
+        webdav_ui::is_entry_cut(app, entry),
         icon,
         thumbnail_state,
         tab.folder_sizes.state_for(entry),

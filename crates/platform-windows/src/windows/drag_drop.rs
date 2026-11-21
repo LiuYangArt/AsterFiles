@@ -68,6 +68,8 @@ const CF_HDROP: u16 = 15;
 const MK_ALT: u32 = 0x20;
 const TAB_DRAG_FORMAT: &str = "AsterFiles.TabDrag.v1";
 const TAB_DRAG_MAGIC: [u8; 8] = *b"ASTFTAB1";
+const WEBDAV_DRAG_FORMAT: &str = "AsterFiles.WebDavDrag.v1";
+const WEBDAV_DRAG_MAGIC: [u8; 8] = *b"ASTFDAV1";
 const FD_ATTRIBUTES: u32 = 0x4;
 const FD_FILESIZE: u32 = 0x40;
 const FD_PROGRESSUI: u32 = 0x4000;
@@ -184,8 +186,32 @@ impl DropEffect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDropTarget {
+    pub connection_id: u64,
+    pub revision: u64,
+    pub root: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDragSourceItem {
+    pub path: String,
+    pub name: String,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDragPayload {
+    pub process_id: u32,
+    pub connection_id: u64,
+    pub revision: u64,
+    pub items: Vec<RemoteDragSourceItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropIntent {
     pub paths: Vec<PathBuf>,
+    pub remote_sources: Option<RemoteDragPayload>,
     pub target: DropTarget,
     pub effect: DropEffect,
     pub right_button: bool,
@@ -200,6 +226,7 @@ pub struct DropIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropTarget {
     Directory(PathBuf),
+    RemoteDirectory(RemoteDropTarget),
     QuickAccessPin,
 }
 
@@ -317,6 +344,8 @@ type SharedState = Arc<Mutex<DragDropState>>;
 pub struct DropTargetSnapshot {
     pub current: Option<PathBuf>,
     pub folder_rows: Vec<FolderDropTarget>,
+    pub current_remote: Option<RemoteDropTarget>,
+    pub remote_folder_rows: Vec<RemoteFolderDropTarget>,
     pub quick_access_pin: Option<DropTargetRect>,
 }
 
@@ -335,6 +364,15 @@ pub struct FolderDropTarget {
     pub right: i32,
     pub bottom: i32,
     pub path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteFolderDropTarget {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub target: RemoteDropTarget,
 }
 
 impl DropTargetSnapshot {
@@ -356,7 +394,19 @@ impl DropTargetSnapshot {
                     && point.y < row.bottom
             })
             .map(|row| DropTarget::Directory(row.path.clone()))
+            .or_else(|| {
+                self.remote_folder_rows
+                    .iter()
+                    .find(|row| {
+                        point.x >= row.left
+                            && point.x < row.right
+                            && point.y >= row.top
+                            && point.y < row.bottom
+                    })
+                    .map(|row| DropTarget::RemoteDirectory(row.target.clone()))
+            })
             .or_else(|| self.current.clone().map(DropTarget::Directory))
+            .or_else(|| self.current_remote.clone().map(DropTarget::RemoteDirectory))
     }
 }
 
@@ -381,10 +431,13 @@ enum IncomingKind {
     Ephemeral,
     /// `FileGroupDescriptor` + `FileContents`. The streams are only valid during Drop.
     Virtual,
+    /// Process-local WebDAV items (may also carry Virtual descriptors when all items are files).
+    WebDav,
 }
 
 struct DragContext {
     paths: Vec<PathBuf>,
+    remote: Option<RemoteDragPayload>,
     allowed_effects: u32,
     right_button: bool,
     incoming: IncomingKind,
@@ -421,6 +474,9 @@ impl NativeDropTarget {
             state.source_count = paths.len();
             state.target = target.map(|target| match target {
                 DropTarget::Directory(path) => path.as_os_str().to_string_lossy().into_owned(),
+                DropTarget::RemoteDirectory(remote) => {
+                    format!("webdav:{}:{}", remote.connection_id, remote.path)
+                }
                 DropTarget::QuickAccessPin => "quick_access_pin".to_owned(),
             });
             state.negotiated_effect = effect.name();
@@ -438,15 +494,18 @@ impl NativeDropTarget {
         shown: DropEffect,
         target: DropTarget,
     ) {
-        let directory = drop_target_directory(&target).map(Path::to_path_buf);
-        let Some(directory) = directory else {
-            discard_drop_staging(Some(staged.root));
-            self.reject_drop("target_unavailable", native_effect);
-            return;
+        let allowed_effects = match &target {
+            DropTarget::Directory(directory) => {
+                allowed_effects_for_target(&staged.paths, directory, context.allowed_effects)
+                    & (ALLOW_COPY | ALLOW_MOVE)
+            }
+            DropTarget::RemoteDirectory(_) => ALLOW_COPY,
+            DropTarget::QuickAccessPin => {
+                discard_drop_staging(Some(staged.root));
+                self.reject_drop("target_unavailable", native_effect);
+                return;
+            }
         };
-        let allowed_effects =
-            allowed_effects_for_target(&staged.paths, &directory, context.allowed_effects)
-                & (ALLOW_COPY | ALLOW_MOVE);
         set_native_effect(native_effect, shown);
         crate::operation_audit::record(
             "native_drag_drop",
@@ -460,7 +519,8 @@ impl NativeDropTarget {
         );
         let _ = self.intents.send(DropIntent {
             paths: staged.paths.clone(),
-            target,
+            remote_sources: None,
+            target: target.clone(),
             effect: DropEffect::Copy,
             right_button: context.right_button,
             screen_x: point.x,
@@ -471,7 +531,7 @@ impl NativeDropTarget {
         self.update(
             DragDropEvent::Dropped,
             &staged.paths,
-            Some(&DropTarget::Directory(directory)),
+            Some(&target),
             DropEffect::Copy,
             None,
             Some(point),
@@ -649,9 +709,16 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             set_native_effect(native_effect, DropEffect::Move);
             return Ok(());
         }
+        let remote_payload = data
+            .as_ref()
+            .and_then(read_webdav_drag_payload)
+            .filter(|payload| payload.process_id == std::process::id());
         let virtual_names = data.as_ref().and_then(virtual_file_names);
-        let (paths, incoming) = if let Some(names) = virtual_names {
-            (names, IncomingKind::Virtual)
+        let (paths, incoming, remote) = if let Some(remote_payload) = remote_payload {
+            let names = virtual_names.unwrap_or_default();
+            (names, IncomingKind::WebDav, Some(remote_payload))
+        } else if let Some(names) = virtual_names {
+            (names, IncomingKind::Virtual, None)
         } else {
             let paths = data
                 .as_ref()
@@ -664,7 +731,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             } else {
                 IncomingKind::Files
             };
-            (paths, incoming)
+            (paths, incoming, None)
         };
         let target = self.target(_point);
         // SAFETY: The OLE DragEnter caller supplies the effect pointer for this callback; null is accepted as no offered effect.
@@ -677,11 +744,20 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             IncomingKind::Ephemeral | IncomingKind::Virtual => {
                 incoming_copy_effect(target.as_ref(), allowed)
             }
+            IncomingKind::WebDav => negotiate_webdav_drag_effect(
+                remote.as_ref(),
+                &paths,
+                target.as_ref(),
+                allowed,
+                key_state.0,
+            ),
         };
         set_native_effect(native_effect, effect);
         if let Ok(mut context) = self.context.lock() {
-            *context = (!paths.is_empty()).then(|| DragContext {
+            let active = !paths.is_empty() || remote.as_ref().is_some_and(|r| !r.items.is_empty());
+            *context = active.then(|| DragContext {
                 paths: paths.clone(),
+                remote,
                 allowed_effects: allowed,
                 right_button: key_state.0 & MK_RBUTTON.0 != 0,
                 incoming,
@@ -725,11 +801,12 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             return Ok(());
         }
         let target = self.target(_point);
-        let Some((paths, allowed_effects, incoming)) =
+        let Some((paths, remote, allowed_effects, incoming)) =
             self.context.lock().ok().and_then(|context| {
                 context.as_ref().map(|context| {
                     (
                         context.paths.clone(),
+                        context.remote.clone(),
                         context.allowed_effects,
                         context.incoming,
                     )
@@ -744,6 +821,13 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             IncomingKind::Ephemeral | IncomingKind::Virtual => {
                 incoming_copy_effect(target.as_ref(), allowed_effects)
             }
+            IncomingKind::WebDav => negotiate_webdav_drag_effect(
+                remote.as_ref(),
+                &paths,
+                target.as_ref(),
+                allowed_effects,
+                key_state.0,
+            ),
         };
         set_native_effect(native_effect, effect);
         if let Ok(mut context) = self.context.lock()
@@ -855,6 +939,46 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
                 self.finish_ephemeral_drop(data.as_ref(), &context, _point, native_effect);
                 return Ok(());
             }
+            IncomingKind::WebDav => {
+                let target = self.target(_point);
+                if matches!(target, Some(DropTarget::Directory(_))) && !context.paths.is_empty() {
+                    self.finish_virtual_drop(data.as_ref(), &context, _point, native_effect);
+                    return Ok(());
+                }
+                let effective_key_state = drop_key_state(key_state.0, context.right_button);
+                let (effect, reason) = negotiate_webdav_drag_effect(
+                    context.remote.as_ref(),
+                    &context.paths,
+                    target.as_ref(),
+                    context.allowed_effects,
+                    effective_key_state,
+                );
+                set_native_effect(native_effect, effect);
+                if let (Some(target @ DropTarget::RemoteDirectory(_)), None, Some(remote_sources)) =
+                    (target.clone(), reason, context.remote.clone())
+                {
+                    let _ = self.intents.send(DropIntent {
+                        paths: Vec::new(),
+                        remote_sources: Some(remote_sources),
+                        target: target.clone(),
+                        effect,
+                        right_button: context.right_button,
+                        screen_x: _point.x,
+                        screen_y: _point.y,
+                        allowed_effects: ALLOW_COPY | ALLOW_MOVE,
+                        staging_root: None,
+                    });
+                }
+                self.update(
+                    DragDropEvent::Dropped,
+                    &[],
+                    target.as_ref(),
+                    effect,
+                    reason,
+                    Some(_point),
+                );
+                return Ok(());
+            }
             IncomingKind::Files => {}
         }
         let received_paths = match data.as_ref().map(read_drop_paths).transpose() {
@@ -876,8 +1000,10 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
         let effective_key_state = drop_key_state(key_state.0, right_button);
         let (effect, reason) =
             negotiate_target_effect(&paths, target.as_ref(), effective_key_state);
-        if matches!(target, Some(DropTarget::Directory(_)))
-            && effect != DropEffect::None
+        if matches!(
+            target,
+            Some(DropTarget::Directory(_) | DropTarget::RemoteDirectory(_))
+        ) && effect != DropEffect::None
             && offered_effects & allowed_effects(effect.native()) == 0
         {
             self.reject_drop("effect_not_offered", native_effect);
@@ -889,6 +1015,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
                 DropTarget::Directory(path) => {
                     allowed_effects_for_target(&paths, path, offered_effects)
                 }
+                DropTarget::RemoteDirectory(_) => ALLOW_COPY,
                 DropTarget::QuickAccessPin => ALLOW_LINK,
             };
             crate::operation_audit::record(
@@ -900,6 +1027,7 @@ impl IDropTarget_Impl for NativeDropTarget_Impl {
             );
             let _ = self.intents.send(DropIntent {
                 paths: paths.clone(),
+                remote_sources: None,
                 target,
                 effect,
                 right_button,
@@ -1025,7 +1153,68 @@ pub fn negotiate_target_effect(
             (DropEffect::None, Some("quick_access_requires_one_folder"))
         }
         Some(DropTarget::Directory(path)) => negotiate_effect(paths, Some(path), key_state),
+        Some(DropTarget::RemoteDirectory(_)) => {
+            if paths.is_empty() {
+                (DropEffect::None, Some("unsupported_data"))
+            } else {
+                (DropEffect::Copy, None)
+            }
+        }
         None => negotiate_effect(paths, None, key_state),
+    }
+}
+
+pub fn negotiate_webdav_drag_effect(
+    remote: Option<&RemoteDragPayload>,
+    virtual_paths: &[PathBuf],
+    target: Option<&DropTarget>,
+    allowed: u32,
+    key_state: u32,
+) -> (DropEffect, Option<&'static str>) {
+    match target {
+        Some(DropTarget::Directory(_)) => {
+            if virtual_paths.is_empty() {
+                (DropEffect::None, Some("unsupported_data"))
+            } else {
+                incoming_copy_effect(target, allowed)
+            }
+        }
+        Some(DropTarget::RemoteDirectory(dest)) => {
+            let Some(remote) = remote.filter(|r| !r.items.is_empty()) else {
+                return (DropEffect::None, Some("unsupported_data"));
+            };
+            if remote.connection_id != dest.connection_id {
+                return (DropEffect::None, Some("different_connection"));
+            }
+            let dest_canon = dest.path.trim_end_matches('/');
+            let same_parent = remote.items.iter().any(|item| {
+                let src = item.path.trim_end_matches('/');
+                let src_parent = src.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                src == dest_canon || src_parent == dest_canon
+            });
+            let self_or_descendant = remote.items.iter().any(|item| {
+                if !item.is_directory {
+                    return false;
+                }
+                let src = item.path.trim_end_matches('/');
+                dest_canon == src || dest_canon.starts_with(&format!("{src}/"))
+            });
+            if self_or_descendant {
+                return (DropEffect::None, Some("source_or_descendant"));
+            }
+            if key_state & MK_CONTROL.0 != 0 {
+                return (DropEffect::Copy, None);
+            }
+            if same_parent {
+                if key_state & MK_RBUTTON.0 != 0 {
+                    return (DropEffect::Copy, None);
+                }
+                return (DropEffect::None, Some("same_location"));
+            }
+            (DropEffect::Move, None)
+        }
+        Some(DropTarget::QuickAccessPin) => (DropEffect::None, Some("unsupported_data")),
+        None => (DropEffect::None, Some("target_unavailable")),
     }
 }
 
@@ -1090,21 +1279,20 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
-fn drop_target_directory(target: &DropTarget) -> Option<&Path> {
-    match target {
-        DropTarget::Directory(path) => Some(path),
-        DropTarget::QuickAccessPin => None,
-    }
-}
-
 fn incoming_copy_effect(
     target: Option<&DropTarget>,
     allowed: u32,
 ) -> (DropEffect, Option<&'static str>) {
     match target {
-        Some(DropTarget::Directory(_)) if allowed & ALLOW_COPY != 0 => (DropEffect::Copy, None),
+        Some(DropTarget::Directory(_) | DropTarget::RemoteDirectory(_))
+            if allowed & ALLOW_COPY != 0 =>
+        {
+            (DropEffect::Copy, None)
+        }
         Some(DropTarget::Directory(_)) if allowed & ALLOW_MOVE != 0 => (DropEffect::Move, None),
-        Some(DropTarget::Directory(_)) => (DropEffect::None, Some("effect_not_offered")),
+        Some(DropTarget::Directory(_) | DropTarget::RemoteDirectory(_)) => {
+            (DropEffect::None, Some("effect_not_offered"))
+        }
         Some(DropTarget::QuickAccessPin) => (DropEffect::None, Some("unsupported_data")),
         None => (DropEffect::None, Some("target_unavailable")),
     }
@@ -1904,20 +2092,45 @@ pub struct VirtualOutboundFile {
 pub fn begin_virtual_outbound_drag(
     files: Vec<VirtualOutboundFile>,
 ) -> io::Result<OutboundDropResult> {
-    if files.is_empty() {
+    begin_virtual_outbound_drag_inner(files, None)
+}
+
+pub fn begin_webdav_outbound_drag(
+    files: Vec<VirtualOutboundFile>,
+    remote: RemoteDragPayload,
+) -> io::Result<OutboundDropResult> {
+    if remote.items.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "outbound webdav drag item list is empty",
+        ));
+    }
+    begin_virtual_outbound_drag_inner(files, Some(remote))
+}
+
+fn begin_virtual_outbound_drag_inner(
+    files: Vec<VirtualOutboundFile>,
+    remote: Option<RemoteDragPayload>,
+) -> io::Result<OutboundDropResult> {
+    if files.is_empty() && remote.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "outbound drag file list is empty",
         ));
     }
     let _ole = OleApartment::initialize()?;
-    let data = virtual_outbound_object(files)?;
+    let allowed = if remote.is_some() {
+        DROPEFFECT_COPY | DROPEFFECT_MOVE
+    } else {
+        DROPEFFECT_COPY
+    };
+    let data = virtual_outbound_object(files, remote)?;
     let drop_source = IDropSource::from(NativeDropSource {
         feedback: DragCursorFeedback::System,
     });
     let mut native_effect = DROPEFFECT_NONE;
     // SAFETY: The OLE apartment and owned virtual-file data object outlive DoDragDrop; its output points to local storage.
-    let result = unsafe { DoDragDrop(&data, &drop_source, DROPEFFECT_COPY, &mut native_effect) };
+    let result = unsafe { DoDragDrop(&data, &drop_source, allowed, &mut native_effect) };
     if result.is_err() {
         return Err(windows_error(WindowsError::from(result)));
     }
@@ -1933,17 +2146,116 @@ pub fn begin_virtual_outbound_drag(
     })
 }
 
-fn virtual_outbound_object(files: Vec<VirtualOutboundFile>) -> io::Result<IDataObject> {
+fn encode_webdav_drag_payload(payload: &RemoteDragPayload) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&WEBDAV_DRAG_MAGIC);
+    bytes.extend_from_slice(&payload.process_id.to_le_bytes());
+    bytes.extend_from_slice(&payload.connection_id.to_le_bytes());
+    bytes.extend_from_slice(&payload.revision.to_le_bytes());
+    let count = u32::try_from(payload.items.len()).unwrap_or(u32::MAX);
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for item in &payload.items {
+        let path = item.path.as_bytes();
+        let name = item.name.as_bytes();
+        bytes.extend_from_slice(&(u32::try_from(path.len()).unwrap_or(u32::MAX)).to_le_bytes());
+        bytes.extend_from_slice(path);
+        bytes.extend_from_slice(&(u32::try_from(name.len()).unwrap_or(u32::MAX)).to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.push(u8::from(item.is_directory));
+    }
+    bytes
+}
+
+fn decode_webdav_drag_payload(bytes: &[u8]) -> Option<RemoteDragPayload> {
+    if bytes.len() < 32 || bytes[..8] != WEBDAV_DRAG_MAGIC {
+        return None;
+    }
+    let process_id = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    let connection_id = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
+    let revision = u64::from_le_bytes(bytes[20..28].try_into().ok()?);
+    let count = u32::from_le_bytes(bytes[28..32].try_into().ok()?) as usize;
+    let mut offset = 32;
+    let mut items = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let path_len = u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        offset += 4;
+        let path = std::str::from_utf8(bytes.get(offset..offset + path_len)?)
+            .ok()?
+            .to_owned();
+        offset += path_len;
+        let name_len = u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        offset += 4;
+        let name = std::str::from_utf8(bytes.get(offset..offset + name_len)?)
+            .ok()?
+            .to_owned();
+        offset += name_len;
+        let is_directory = *bytes.get(offset)? != 0;
+        offset += 1;
+        items.push(RemoteDragSourceItem {
+            path,
+            name,
+            is_directory,
+        });
+    }
+    Some(RemoteDragPayload {
+        process_id,
+        connection_id,
+        revision,
+        items,
+    })
+}
+
+fn read_webdav_drag_payload(data: &IDataObject) -> Option<RemoteDragPayload> {
+    let format = clipboard_format(WEBDAV_DRAG_FORMAT).ok()?;
+    let request = format_etc(format);
+    // SAFETY: The caller supplies a live IDataObject reference, and request describes an HGLOBAL format.
+    let mut medium = unsafe { data.GetData(&request) }.ok()?;
+    let mut payload = None;
+    if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+        // SAFETY: The HGLOBAL medium returned from GetData is valid until ReleaseStgMedium runs below.
+        let handle = unsafe { medium.u.hGlobal };
+        if !handle.0.is_null() {
+            // SAFETY: handle is a live HGLOBAL owned by medium for the duration of this lock/unlock pair.
+            let pointer = unsafe { GlobalLock(handle) };
+            if !pointer.is_null() {
+                // SAFETY: handle is valid and locked; GlobalSize reads its byte allocation length.
+                let size = unsafe { GlobalSize(handle) };
+                // SAFETY: GlobalLock returned size readable bytes in this locked HGLOBAL buffer.
+                let slice = unsafe { std::slice::from_raw_parts(pointer as *const u8, size) };
+                payload = decode_webdav_drag_payload(slice);
+                // SAFETY: pointer came from the matching GlobalLock on handle.
+                let _ = unsafe { GlobalUnlock(handle) };
+            }
+        }
+    }
+    // SAFETY: medium was returned by GetData and is released exactly once here.
+    unsafe { ReleaseStgMedium(&mut medium) };
+    payload
+}
+
+fn virtual_outbound_object(
+    files: Vec<VirtualOutboundFile>,
+    remote: Option<RemoteDragPayload>,
+) -> io::Result<IDataObject> {
     let formats =
         virtual_formats().ok_or_else(|| io::Error::other("virtual file format is unavailable"))?;
     let preferred_format = clipboard_format("Preferred DropEffect")?;
+    let webdav_format = clipboard_format(WEBDAV_DRAG_FORMAT)?;
+    let webdav_bytes = remote.as_ref().map(encode_webdav_drag_payload);
+    let descriptor = if files.is_empty() {
+        Vec::new()
+    } else {
+        encode_wide_descriptors(&files)?
+    };
     Ok(IDataObject::from(VirtualOutboundObject {
-        descriptor: encode_wide_descriptors(&files)?,
+        descriptor,
         files,
         descriptor_format: formats.descriptor_w,
         contents_format: formats.contents,
         preferred_format,
         preferred: DROPEFFECT_COPY.0.to_ne_bytes().to_vec(),
+        webdav_format,
+        webdav_bytes,
         async_mode: AtomicBool::new(true),
         in_operation: AtomicBool::new(false),
     }))
@@ -1994,6 +2306,8 @@ struct VirtualOutboundObject {
     contents_format: u16,
     preferred_format: u16,
     preferred: Vec<u8>,
+    webdav_format: u16,
+    webdav_bytes: Option<Vec<u8>>,
     async_mode: AtomicBool,
     in_operation: AtomicBool,
 }
@@ -2003,11 +2317,16 @@ impl IDataObject_Impl for VirtualOutboundObject_Impl {
     fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
         // SAFETY: The COM caller provides readable FORMATETC storage for the callback; null is rejected before borrowing.
         let format = unsafe { format.as_ref() }.ok_or_else(|| WindowsError::from(E_NOTIMPL))?;
-        if supports_format(format, self.descriptor_format) {
+        if !self.files.is_empty() && supports_format(format, self.descriptor_format) {
             return allocate_medium(&self.descriptor);
         }
         if supports_format(format, self.preferred_format) {
             return allocate_medium(&self.preferred);
+        }
+        if let Some(webdav_bytes) = self.webdav_bytes.as_ref()
+            && supports_format(format, self.webdav_format)
+        {
+            return allocate_medium(webdav_bytes);
         }
         if let Some(index) = self.contents_index(format) {
             let stream = IStream::from(PullStream {
@@ -2039,10 +2358,12 @@ impl IDataObject_Impl for VirtualOutboundObject_Impl {
         let Some(format) = (unsafe { format.as_ref() }) else {
             return DV_E_FORMATETC;
         };
-        if supports_format(format, self.descriptor_format)
+        if (!self.files.is_empty() && supports_format(format, self.descriptor_format))
             || supports_format(format, self.preferred_format)
+            || (self.webdav_bytes.is_some() && supports_format(format, self.webdav_format))
             || self.contents_index(format).is_some()
-            || (format.cfFormat == self.contents_format
+            || (!self.files.is_empty()
+                && format.cfFormat == self.contents_format
                 && format.lindex == -1
                 && format.tymed & TYMED_ISTREAM.0 as u32 != 0)
         {
@@ -2081,17 +2402,21 @@ impl IDataObject_Impl for VirtualOutboundObject_Impl {
         if direction != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
-        let formats = [
-            format_etc(self.descriptor_format),
-            FORMATETC {
+        let mut formats = Vec::new();
+        if !self.files.is_empty() {
+            formats.push(format_etc(self.descriptor_format));
+            formats.push(FORMATETC {
                 cfFormat: self.contents_format,
                 ptd: ptr::null_mut(),
                 dwAspect: DVASPECT_CONTENT.0,
                 lindex: -1,
                 tymed: TYMED_ISTREAM.0 as u32,
-            },
-            format_etc(self.preferred_format),
-        ];
+            });
+        }
+        formats.push(format_etc(self.preferred_format));
+        if self.webdav_bytes.is_some() {
+            formats.push(format_etc(self.webdav_format));
+        }
         // SAFETY: The initialized formats contain no borrowed target-device pointers; the enumerator copies their live array.
         unsafe { SHCreateStdEnumFmtEtc(&formats) }
     }
@@ -3456,6 +3781,7 @@ mod tests {
                 path: PathBuf::from(r"C:\Current\Child"),
             }],
             quick_access_pin: None,
+            ..DropTargetSnapshot::default()
         };
 
         assert_eq!(
@@ -3479,6 +3805,7 @@ mod tests {
                 right: 100,
                 bottom: 32,
             }),
+            ..DropTargetSnapshot::default()
         };
         assert_eq!(
             snapshot.target_at(&POINTL { x: 50, y: 16 }),
@@ -3772,14 +4099,17 @@ mod tests {
             std::env::temp_dir().join(format!("aster-virtual-out-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&destination);
         std::fs::create_dir_all(&destination).unwrap();
-        let data = super::virtual_outbound_object(vec![super::VirtualOutboundFile {
-            name: "demo.jpg".to_owned(),
-            size: Some(9),
-            open: std::sync::Arc::new(|| {
-                Ok(Box::new(std::io::Cursor::new(b"extracted".to_vec()))
-                    as Box<dyn std::io::Read + Send>)
-            }),
-        }])
+        let data = super::virtual_outbound_object(
+            vec![super::VirtualOutboundFile {
+                name: "demo.jpg".to_owned(),
+                size: Some(9),
+                open: std::sync::Arc::new(|| {
+                    Ok(Box::new(std::io::Cursor::new(b"extracted".to_vec()))
+                        as Box<dyn std::io::Read + Send>)
+                }),
+            }],
+            None,
+        )
         .unwrap();
 
         let (effect, intent) = drop_onto(&data, &destination);
@@ -3793,6 +4123,68 @@ mod tests {
         assert_eq!(std::fs::read(staged).unwrap(), b"extracted");
         let _ = std::fs::remove_dir_all(intent.staging_root.unwrap());
         let _ = std::fs::remove_dir_all(destination);
+    }
+
+    #[test]
+    fn webdav_drag_payload_moves_within_same_connection_and_rejects_descendant() {
+        let payload = RemoteDragPayload {
+            process_id: std::process::id(),
+            connection_id: 42,
+            revision: 3,
+            items: vec![RemoteDragSourceItem {
+                path: "/dav/mount/folder".to_owned(),
+                name: "folder".to_owned(),
+                is_directory: true,
+            }],
+        };
+        let encoded = super::encode_webdav_drag_payload(&payload);
+        assert_eq!(
+            super::decode_webdav_drag_payload(&encoded),
+            Some(payload.clone())
+        );
+        let same_conn_target = DropTarget::RemoteDirectory(RemoteDropTarget {
+            connection_id: 42,
+            revision: 3,
+            root: "/dav/mount".to_owned(),
+            path: "/dav/mount/other".to_owned(),
+        });
+        assert_eq!(
+            negotiate_webdav_drag_effect(
+                Some(&payload),
+                &[],
+                Some(&same_conn_target),
+                ALLOW_COPY | ALLOW_MOVE,
+                0
+            ),
+            (DropEffect::Move, None)
+        );
+        assert_eq!(
+            negotiate_webdav_drag_effect(
+                Some(&payload),
+                &[],
+                Some(&same_conn_target),
+                ALLOW_COPY | ALLOW_MOVE,
+                MK_CONTROL.0
+            ),
+            (DropEffect::Copy, None)
+        );
+        let descendant_target = DropTarget::RemoteDirectory(RemoteDropTarget {
+            connection_id: 42,
+            revision: 3,
+            root: "/dav/mount".to_owned(),
+            path: "/dav/mount/folder/sub".to_owned(),
+        });
+        assert_eq!(
+            negotiate_webdav_drag_effect(
+                Some(&payload),
+                &[],
+                Some(&descendant_target),
+                ALLOW_COPY | ALLOW_MOVE,
+                0
+            )
+            .0,
+            DropEffect::None
+        );
     }
 
     fn drop_onto(data: &IDataObject, directory: &Path) -> (DROPEFFECT, DropIntent) {

@@ -4,15 +4,20 @@ use std::{
     collections::HashSet,
     io::{self, Read, Write},
     path::Path,
+    pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION};
+use futures_core::Stream;
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION,
+};
 use tokio::{runtime::Runtime, task::AbortHandle};
 use url::Url;
 
@@ -23,9 +28,11 @@ use crate::{
 use asterfiles_domain::operation_audit;
 
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
+const WRITE_RESPONSE_LIMIT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: u32 = 5;
 const BATCH_ITEMS: usize = 256;
 const BATCH_BYTES: usize = 1024 * 1024;
+const UPLOAD_CHUNK_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -34,6 +41,7 @@ pub enum Failure {
     Forbidden,
     NotFound,
     TooManyRequests,
+    Locked,
     Server(u16),
     Certificate,
     Redirect(RedirectReject),
@@ -45,6 +53,13 @@ pub enum Failure {
     Conflict,
     InvalidName,
     InsufficientSpace,
+    UnsupportedCopy,
+    UnsupportedTempUpload,
+    SelfContainment,
+    TempLeftover {
+        reason: Box<Failure>,
+        temp_path: String,
+    },
     Protocol(&'static str),
 }
 
@@ -56,6 +71,7 @@ impl Failure {
             Self::Forbidden => "forbidden".to_owned(),
             Self::NotFound => "not_found".to_owned(),
             Self::TooManyRequests => "too_many_requests".to_owned(),
+            Self::Locked => "locked".to_owned(),
             Self::Server(status) => format!("server:{status}"),
             Self::Certificate => "certificate".to_owned(),
             Self::Redirect(reason) => format!("redirect:{reason:?}"),
@@ -67,6 +83,12 @@ impl Failure {
             Self::Conflict => "conflict".to_owned(),
             Self::InvalidName => "invalid_name".to_owned(),
             Self::InsufficientSpace => "insufficient_space".to_owned(),
+            Self::UnsupportedCopy => "unsupported_copy".to_owned(),
+            Self::UnsupportedTempUpload => "unsupported_temp_upload".to_owned(),
+            Self::SelfContainment => "self_containment".to_owned(),
+            Self::TempLeftover { reason, temp_path } => {
+                format!("temp_leftover:{}:{temp_path}", reason.code())
+            }
             Self::Protocol(code) => (*code).to_owned(),
         }
     }
@@ -104,6 +126,12 @@ pub struct DownloadFinish {
     pub path: std::path::PathBuf,
     pub bytes: u64,
     pub length_known: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadFinish {
+    pub path: ResourcePath,
+    pub bytes: u64,
 }
 
 pub fn list_children(
@@ -222,6 +250,313 @@ pub fn open_file_body(
         read_bytes: 0,
         task,
     }))
+}
+
+pub fn probe_exists(
+    endpoint: &Endpoint,
+    password: &str,
+    target: &ResourcePath,
+    is_directory_hint: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<ListedItem>, Failure> {
+    if !target.starts_with(&endpoint.root) {
+        return Err(Failure::Protocol("outside_root"));
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Failure::Cancelled);
+    }
+    let url = if is_directory_hint {
+        collection_url(endpoint, target)?
+    } else {
+        file_url(endpoint, target)?
+    };
+    let (tx, rx) = mpsc::sync_channel(8);
+    let pump = Pump {
+        method: "PROPFIND".to_owned(),
+        url,
+        username: endpoint.username.clone(),
+        password: password.to_owned(),
+        body: Some(PROPFIND_BODY.to_owned()),
+        content_type: Some("application/xml; charset=utf-8"),
+        depth: Some("0"),
+        allow_cross_origin: false,
+        connection_id: endpoint.connection_id,
+        cancel: Arc::clone(cancel),
+        tx,
+    };
+    let runtime = runtime()?;
+    let handle = runtime.spawn(async move { pump.run().await });
+    let result = parse_probe_response(rx, endpoint, target, is_directory_hint, cancel);
+    handle.abort();
+    result
+}
+
+pub fn create_directory(
+    endpoint: &Endpoint,
+    password: &str,
+    destination: &ResourcePath,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), Failure> {
+    let name = validate_mutable_target(endpoint, destination)?;
+    validate_leaf(name)?;
+    if probe_exists(endpoint, password, destination, true, cancel)?.is_some() {
+        return Err(Failure::Conflict);
+    }
+    let url = collection_url(endpoint, destination)?;
+    let status = send_control(endpoint, password, "MKCOL", url, Vec::new(), cancel)?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    Err(match status {
+        405 | 412 => Failure::Conflict,
+        409 => Failure::NotFound,
+        _ => failure_for_status(status, false).unwrap_or(Failure::Server(status)),
+    })
+}
+
+pub fn create_unique_directory(
+    endpoint: &Endpoint,
+    password: &str,
+    parent: &ResourcePath,
+    base_name: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<ResourcePath, Failure> {
+    if !parent.starts_with(&endpoint.root) {
+        return Err(Failure::Protocol("outside_root"));
+    }
+    validate_leaf(base_name)?;
+    for suffix in 1..=64_u32 {
+        let name = if suffix == 1 {
+            base_name.to_owned()
+        } else {
+            format!("{base_name} ({suffix})")
+        };
+        let candidate = parent.join_child(&name).map_err(|_| Failure::InvalidName)?;
+        match create_directory(endpoint, password, &candidate, cancel) {
+            Ok(()) => return Ok(candidate),
+            Err(Failure::Conflict) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Failure::Conflict)
+}
+
+pub fn find_keep_both_remote(
+    endpoint: &Endpoint,
+    password: &str,
+    destination: &ResourcePath,
+    is_directory: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<ResourcePath, Failure> {
+    let parent = destination
+        .parent()
+        .ok_or(Failure::Protocol("outside_root"))?;
+    let name = validate_mutable_target(endpoint, destination)?;
+    let (stem, extension) = if !is_directory {
+        match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, Some(ext)),
+            _ => (name, None),
+        }
+    } else {
+        (name, None)
+    };
+    for suffix in 2..=128_u32 {
+        let candidate_name = match extension {
+            Some(ext) => format!("{stem} ({suffix}).{ext}"),
+            None => format!("{stem} ({suffix})"),
+        };
+        if validate_leaf(&candidate_name).is_err() {
+            continue;
+        }
+        let candidate = parent
+            .join_child(&candidate_name)
+            .map_err(|_| Failure::InvalidName)?;
+        if probe_exists(endpoint, password, &candidate, is_directory, cancel)?.is_none() {
+            return Ok(candidate);
+        }
+    }
+    Err(Failure::Conflict)
+}
+
+pub fn move_entry(
+    endpoint: &Endpoint,
+    password: &str,
+    source: &ResourcePath,
+    destination: &ResourcePath,
+    is_directory: bool,
+    overwrite: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), Failure> {
+    let _ = validate_mutable_target(endpoint, source)?;
+    let dest_name = validate_mutable_target(endpoint, destination)?;
+    validate_leaf(dest_name)?;
+    if source == destination {
+        return Ok(());
+    }
+    if is_directory && destination.starts_with(source) {
+        return Err(Failure::SelfContainment);
+    }
+    if !overwrite
+        && let Some(existing) = probe_exists(endpoint, password, destination, is_directory, cancel)?
+    {
+        let case_only_same = source
+            .canonical()
+            .eq_ignore_ascii_case(&destination.canonical())
+            && existing.path == *source;
+        if !case_only_same {
+            return Err(Failure::Conflict);
+        }
+    }
+    let status = send_move_or_copy(
+        endpoint,
+        password,
+        "MOVE",
+        source,
+        destination,
+        is_directory,
+        overwrite,
+        cancel,
+    )?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    Err(match status {
+        405 | 501 => Failure::Protocol("unsupported_move"),
+        412 => Failure::Conflict,
+        _ => failure_for_status(status, false).unwrap_or(Failure::Server(status)),
+    })
+}
+
+pub fn copy_entry(
+    endpoint: &Endpoint,
+    password: &str,
+    source: &ResourcePath,
+    destination: &ResourcePath,
+    is_directory: bool,
+    overwrite: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), Failure> {
+    let _ = validate_mutable_target(endpoint, source)?;
+    let dest_name = validate_mutable_target(endpoint, destination)?;
+    validate_leaf(dest_name)?;
+    if is_directory && destination.starts_with(source) {
+        return Err(Failure::SelfContainment);
+    }
+    if !overwrite && probe_exists(endpoint, password, destination, is_directory, cancel)?.is_some()
+    {
+        return Err(Failure::Conflict);
+    }
+    let status = send_move_or_copy(
+        endpoint,
+        password,
+        "COPY",
+        source,
+        destination,
+        is_directory,
+        overwrite,
+        cancel,
+    )?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    Err(match status {
+        405 | 501 => Failure::UnsupportedCopy,
+        412 => Failure::Conflict,
+        _ => failure_for_status(status, false).unwrap_or(Failure::Server(status)),
+    })
+}
+
+pub fn delete_entry(
+    endpoint: &Endpoint,
+    password: &str,
+    target: &ResourcePath,
+    is_directory: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), Failure> {
+    let _ = validate_mutable_target(endpoint, target)?;
+    let url = if is_directory {
+        collection_url(endpoint, target)?
+    } else {
+        file_url(endpoint, target)?
+    };
+    let status = send_control(endpoint, password, "DELETE", url, Vec::new(), cancel)?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    Err(failure_for_status(status, false).unwrap_or(Failure::Server(status)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn upload_file(
+    endpoint: &Endpoint,
+    password: &str,
+    local_source: &Path,
+    destination: &ResourcePath,
+    overwrite: bool,
+    cancel: &Arc<AtomicBool>,
+    on_temp_created: &mut dyn FnMut(&ResourcePath),
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<UploadFinish, Failure> {
+    let name = validate_mutable_target(endpoint, destination)?;
+    validate_leaf(name)?;
+    let parent = destination
+        .parent()
+        .ok_or(Failure::Protocol("outside_root"))?;
+    let metadata = std::fs::symlink_metadata(local_source).map_err(io_failure)?;
+    if !metadata.is_file() {
+        return Err(Failure::Protocol("not_a_file"));
+    }
+    let total_bytes = metadata.len();
+    if !overwrite && probe_exists(endpoint, password, destination, false, cancel)?.is_some() {
+        return Err(Failure::Conflict);
+    }
+    let temp_path = exclusive_remote_temp(endpoint, password, &parent, name, cancel)?;
+    on_temp_created(&temp_path);
+
+    let put_result = put_file_to_path(
+        endpoint,
+        password,
+        local_source,
+        total_bytes,
+        &temp_path,
+        cancel,
+        on_progress,
+    );
+    if let Err(put_error) = put_result {
+        return Err(cleanup_temp_after_error(
+            endpoint, password, &temp_path, put_error,
+        ));
+    }
+
+    let move_status = send_move_or_copy(
+        endpoint,
+        password,
+        "MOVE",
+        &temp_path,
+        destination,
+        false,
+        overwrite,
+        cancel,
+    );
+    match move_status {
+        Ok(status) if (200..300).contains(&status) => Ok(UploadFinish {
+            path: destination.clone(),
+            bytes: total_bytes,
+        }),
+        Ok(status) => {
+            let failure = match status {
+                405 | 501 => Failure::UnsupportedTempUpload,
+                412 => Failure::Conflict,
+                _ => failure_for_status(status, false).unwrap_or(Failure::Server(status)),
+            };
+            Err(cleanup_temp_after_error(
+                endpoint, password, &temp_path, failure,
+            ))
+        }
+        Err(move_error) => Err(cleanup_temp_after_error(
+            endpoint, password, &temp_path, move_error,
+        )),
+    }
 }
 
 fn download_to_path(
@@ -809,7 +1144,10 @@ fn failure_for_status(status: u16, direct_link: bool) -> Option<Failure> {
         403 => Failure::Forbidden,
         404 => Failure::NotFound,
         410 if direct_link => Failure::ExpiredLink,
+        412 => Failure::Conflict,
+        423 => Failure::Locked,
         429 => Failure::TooManyRequests,
+        507 => Failure::InsufficientSpace,
         _ => Failure::Server(status),
     })
 }
@@ -837,6 +1175,502 @@ fn path_failure(error: PathError) -> Failure {
         PathError::OutsideRoot => Failure::Protocol("outside_root"),
         _ => Failure::Protocol("invalid_url"),
     }
+}
+
+fn validate_mutable_target<'a>(
+    endpoint: &Endpoint,
+    target: &'a ResourcePath,
+) -> Result<&'a str, Failure> {
+    if !target.starts_with(&endpoint.root) {
+        return Err(Failure::Protocol("outside_root"));
+    }
+    if target == &endpoint.root {
+        return Err(Failure::Protocol("root_immutable"));
+    }
+    target.name().ok_or(Failure::Protocol("outside_root"))
+}
+
+fn parse_probe_response(
+    rx: Receiver<Msg>,
+    endpoint: &Endpoint,
+    target: &ResourcePath,
+    is_directory_hint: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<ListedItem>, Failure> {
+    let mut reader = ChannelRead {
+        rx,
+        pending: Vec::new(),
+        position: 0,
+        eof: false,
+        failed: None,
+        cancel,
+        last_byte: Instant::now(),
+        saw_head: false,
+    };
+    let mut buffer = Vec::new();
+    match reader.read_to_end(&mut buffer) {
+        Ok(_) => {}
+        Err(_) => {
+            if let Some(failure) = reader.failed.take() {
+                return match failure {
+                    Failure::NotFound => Ok(None),
+                    other => {
+                        if cancel.load(Ordering::Acquire)
+                            && matches!(other, Failure::Network | Failure::TimedOut)
+                        {
+                            Err(Failure::Cancelled)
+                        } else {
+                            Err(other)
+                        }
+                    }
+                };
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err(Failure::Cancelled);
+            }
+            return Err(Failure::Network);
+        }
+    }
+    if buffer.is_empty() {
+        return Ok(Some(ListedItem {
+            path: target.clone(),
+            name: target.name().unwrap_or_default().to_owned(),
+            is_directory: is_directory_hint,
+            size: None,
+            modified: None,
+        }));
+    }
+    match xml::parse_propfind_target(
+        std::io::Cursor::new(&buffer),
+        &endpoint.host,
+        endpoint.port,
+        endpoint.https,
+        &endpoint.root,
+        target,
+    ) {
+        Ok(item) => Ok(item),
+        Err(XmlFailure::Invalid { .. } | XmlFailure::Limit { .. }) => Err(Failure::InvalidXml),
+        Err(XmlFailure::Io(_)) => Err(Failure::Network),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_move_or_copy(
+    endpoint: &Endpoint,
+    password: &str,
+    method: &str,
+    source: &ResourcePath,
+    destination: &ResourcePath,
+    is_directory: bool,
+    overwrite: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<u16, Failure> {
+    let source_url = if is_directory {
+        collection_url(endpoint, source)?
+    } else {
+        file_url(endpoint, source)?
+    };
+    let destination_url = if is_directory {
+        collection_url(endpoint, destination)?
+    } else {
+        file_url(endpoint, destination)?
+    };
+    let destination_header = HeaderValue::from_str(destination_url.as_str())
+        .map_err(|_| Failure::Protocol("invalid_url"))?;
+    let mut headers = vec![
+        (HeaderName::from_static("destination"), destination_header),
+        (
+            HeaderName::from_static("overwrite"),
+            HeaderValue::from_static(if overwrite { "T" } else { "F" }),
+        ),
+    ];
+    if method == "COPY" {
+        headers.push((
+            HeaderName::from_static("depth"),
+            HeaderValue::from_static(if is_directory { "infinity" } else { "0" }),
+        ));
+    }
+    send_control(endpoint, password, method, source_url, headers, cancel)
+}
+
+fn send_control(
+    endpoint: &Endpoint,
+    password: &str,
+    method: &str,
+    url: Url,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<u16, Failure> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(Failure::Cancelled);
+    }
+    let method_owned = method.to_owned();
+    let username = endpoint.username.clone();
+    let mut password = password.to_owned();
+    let connection_id = endpoint.connection_id;
+    let cancel_task = Arc::clone(cancel);
+    let (tx, rx) = mpsc::sync_channel::<Result<u16, Failure>>(1);
+    let handle = runtime()?.spawn(async move {
+        let started = Instant::now();
+        let outcome = execute_control(
+            &method_owned,
+            url.clone(),
+            &username,
+            &password,
+            extra_headers,
+            connection_id,
+            &cancel_task,
+        )
+        .await;
+        password.clear();
+        if let Err(ref failure) = outcome {
+            audit(
+                &method_owned,
+                &url,
+                None,
+                started.elapsed().as_millis(),
+                Some(failure.code()),
+                connection_id,
+            );
+        }
+        let _ = tx.send(outcome);
+    });
+    let deadline = Instant::now() + WRITE_RESPONSE_LIMIT;
+    let outcome = loop {
+        if cancel.load(Ordering::Acquire) {
+            handle.abort();
+            return Err(Failure::Cancelled);
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => break result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if Instant::now() >= deadline {
+                    handle.abort();
+                    return Err(Failure::TimedOut);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Failure::Network),
+        }
+    };
+    handle.abort();
+    outcome
+}
+
+async fn execute_control(
+    method: &str,
+    mut url: Url,
+    username: &str,
+    password: &str,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
+    connection_id: u64,
+    cancel: &AtomicBool,
+) -> Result<u16, Failure> {
+    let client = http_client()?;
+    let authorization = basic_header(username, password)?;
+    let mut seen = HashSet::new();
+    for hop in 0..=MAX_REDIRECTS {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Failure::Cancelled);
+        }
+        let key = format!("{method} {}", redact_url(&url));
+        if !seen.insert(key) {
+            return Err(Failure::Redirect(RedirectReject::Loop));
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, authorization.clone());
+        for (name, value) in &extra_headers {
+            headers.insert(name.clone(), value.clone());
+        }
+        let request = client
+            .request(parse_method(method)?, url.clone())
+            .headers(headers);
+        let response = tokio::select! {
+            biased;
+            _ = cancelled(cancel) => return Err(Failure::Cancelled),
+            response = request.send() => response,
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(Failure::Cancelled);
+                }
+                return Err(reqwest_failure(&error));
+            }
+        };
+        let status = response.status().as_u16();
+        audit(method, response.url(), Some(status), 0, None, connection_id);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_REDIRECTS {
+                return Err(Failure::Redirect(RedirectReject::TooMany));
+            }
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or(Failure::Protocol("redirect_location"))?;
+            let next = url
+                .join(location)
+                .map_err(|_| Failure::Protocol("redirect_location"))?;
+            let _ = decide_redirect(&url, &next, false)?;
+            if !matches!(status, 307 | 308) {
+                return Err(Failure::Protocol("redirect_on_write"));
+            }
+            url = next;
+            continue;
+        }
+        return Ok(status);
+    }
+    Err(Failure::Redirect(RedirectReject::TooMany))
+}
+
+fn exclusive_remote_temp(
+    endpoint: &Endpoint,
+    password: &str,
+    parent: &ResourcePath,
+    name: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<ResourcePath, Failure> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+    let prefix = truncate_utf8_prefix(name, 80);
+    for _ in 0..16 {
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!("{prefix}.asterfiles-upload-{}-{seq}", std::process::id());
+        let candidate = parent
+            .join_child(&temp_name)
+            .map_err(|_| Failure::InvalidName)?;
+        if probe_exists(endpoint, password, &candidate, false, cancel)?.is_none() {
+            return Ok(candidate);
+        }
+    }
+    Err(Failure::Conflict)
+}
+
+fn truncate_utf8_prefix(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+fn cleanup_temp_after_error(
+    endpoint: &Endpoint,
+    password: &str,
+    temp_path: &ResourcePath,
+    original: Failure,
+) -> Failure {
+    let never_cancelled = Arc::new(AtomicBool::new(false));
+    match delete_entry(endpoint, password, temp_path, false, &never_cancelled) {
+        Ok(()) | Err(Failure::NotFound) => original,
+        Err(cleanup_error) => {
+            audit(
+                "DELETE",
+                &file_url(endpoint, temp_path).unwrap_or_else(|_| {
+                    Url::parse("http://invalid.local/").expect("valid fallback url")
+                }),
+                None,
+                0,
+                Some(format!("temp_cleanup_failed:{}", cleanup_error.code())),
+                endpoint.connection_id,
+            );
+            Failure::TempLeftover {
+                reason: Box::new(original),
+                temp_path: temp_path.canonical(),
+            }
+        }
+    }
+}
+
+struct UploadChunkStream {
+    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Stream for UploadChunkStream {
+    type Item = io::Result<Vec<u8>>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Poll::Ready(Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "cancelled",
+            ))));
+        }
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(chunk)) => Poll::Ready(Some(Ok(chunk))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+fn put_file_to_path(
+    endpoint: &Endpoint,
+    password: &str,
+    local_source: &Path,
+    total_bytes: u64,
+    destination: &ResourcePath,
+    cancel: &Arc<AtomicBool>,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), Failure> {
+    let mut file = std::fs::File::open(local_source).map_err(io_failure)?;
+    let url = file_url(endpoint, destination)?;
+    let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
+    let (done_tx, done_rx) = mpsc::sync_channel::<Result<u16, Failure>>(1);
+    let username = endpoint.username.clone();
+    let mut password = password.to_owned();
+    let connection_id = endpoint.connection_id;
+    let cancel_task = Arc::clone(cancel);
+    let handle = runtime()?.spawn(async move {
+        let started = Instant::now();
+        let client = match http_client() {
+            Ok(client) => client,
+            Err(error) => {
+                password.clear();
+                let _ = done_tx.send(Err(error));
+                return;
+            }
+        };
+        let authorization = match basic_header(&username, &password) {
+            Ok(value) => value,
+            Err(error) => {
+                password.clear();
+                let _ = done_tx.send(Err(error));
+                return;
+            }
+        };
+        password.clear();
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, authorization);
+        if let Ok(length) = HeaderValue::from_str(&total_bytes.to_string()) {
+            headers.insert(CONTENT_LENGTH, length);
+        }
+        let body = reqwest::Body::wrap_stream(UploadChunkStream {
+            rx: chunk_rx,
+            cancel: Arc::clone(&cancel_task),
+        });
+        let request = client.put(url.clone()).headers(headers).body(body);
+        let response = tokio::select! {
+            biased;
+            _ = cancelled(&cancel_task) => Err(Failure::Cancelled),
+            response = request.send() => match response {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    audit("PUT", response.url(), Some(status), started.elapsed().as_millis(), None, connection_id);
+                    Ok(status)
+                }
+                Err(error) => {
+                    let failure = if cancel_task.load(Ordering::Acquire) {
+                        Failure::Cancelled
+                    } else {
+                        reqwest_failure(&error)
+                    };
+                    audit("PUT", &url, None, started.elapsed().as_millis(), Some(failure.code()), connection_id);
+                    Err(failure)
+                }
+            }
+        };
+        let _ = done_tx.send(response);
+    });
+
+    let mut buffer = vec![0_u8; UPLOAD_CHUNK_BYTES];
+    let mut sent = 0_u64;
+    let mut last_progress = Instant::now();
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            handle.abort();
+            return Err(Failure::Cancelled);
+        }
+        let read_len = file.read(&mut buffer).map_err(io_failure)?;
+        if read_len == 0 {
+            break;
+        }
+        let next_sent = sent.saturating_add(read_len as u64);
+        if next_sent > total_bytes {
+            handle.abort();
+            return Err(Failure::Protocol("local_file_changed"));
+        }
+        let mut pending = Some(buffer[..read_len].to_vec());
+        while let Some(chunk) = pending.take() {
+            if cancel.load(Ordering::Acquire) {
+                handle.abort();
+                return Err(Failure::Cancelled);
+            }
+            if let Ok(done) = done_rx.try_recv() {
+                handle.abort();
+                return map_put_response(done);
+            }
+            match chunk_tx.try_send(chunk) {
+                Ok(()) => {
+                    sent = next_sent;
+                    last_progress = Instant::now();
+                    on_progress(sent, total_bytes);
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(chunk)) => {
+                    if last_progress.elapsed() > IDLE_LIMIT {
+                        handle.abort();
+                        return Err(Failure::TimedOut);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    pending = Some(chunk);
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    let result = wait_put_result(&done_rx, cancel, WRITE_RESPONSE_LIMIT);
+                    handle.abort();
+                    return result;
+                }
+            }
+        }
+    }
+    drop(chunk_tx);
+    if sent != total_bytes {
+        handle.abort();
+        return Err(Failure::Protocol("local_file_changed"));
+    }
+    let result = wait_put_result(&done_rx, cancel, WRITE_RESPONSE_LIMIT);
+    handle.abort();
+    result
+}
+
+fn wait_put_result(
+    done_rx: &Receiver<Result<u16, Failure>>,
+    cancel: &AtomicBool,
+    limit: Duration,
+) -> Result<(), Failure> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Failure::Cancelled);
+        }
+        match done_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => return map_put_response(result),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if Instant::now() >= deadline {
+                    return Err(Failure::TimedOut);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Failure::Network),
+        }
+    }
+}
+
+fn map_put_response(result: Result<u16, Failure>) -> Result<(), Failure> {
+    let status = result?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(Failure::Redirect(RedirectReject::CrossOrigin));
+    }
+    Err(match status {
+        405 | 501 => Failure::UnsupportedTempUpload,
+        412 => Failure::Conflict,
+        _ => failure_for_status(status, false).unwrap_or(Failure::Server(status)),
+    })
 }
 
 fn validate_leaf(name: &str) -> Result<(), Failure> {

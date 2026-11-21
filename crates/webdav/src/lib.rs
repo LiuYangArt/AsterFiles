@@ -5,15 +5,19 @@ mod path;
 mod slots;
 #[cfg(test)]
 mod tests;
+mod upload;
 mod xml;
 
 pub use download::{TreeProgress, download_tree};
 pub use http::{
-    DownloadFinish, Endpoint, Failure, ListFinish, RedirectReject, decide_redirect, download_file,
-    list_children, open_file_body, redact_url,
+    DownloadFinish, Endpoint, Failure, ListFinish, RedirectReject, UploadFinish, copy_entry,
+    create_directory, create_unique_directory, decide_redirect, delete_entry, download_file,
+    find_keep_both_remote, list_children, move_entry, open_file_body, probe_exists, redact_url,
+    upload_file,
 };
 pub use path::{PathError, ResourcePath, endpoint_url};
 pub use slots::{SlotGuard, SlotPool};
+pub use upload::{UploadProgress, upload_single_with_conflict, upload_tree};
 pub use xml::ListedItem;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

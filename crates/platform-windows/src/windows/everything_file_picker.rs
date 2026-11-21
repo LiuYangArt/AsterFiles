@@ -8,8 +8,9 @@ use windows::{
             CoTaskMemFree, CoUninitialize,
         },
         UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-            FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+            IFileOpenDialog, SIGDN_FILESYSPATH,
         },
     },
     core::{HRESULT, PCWSTR, PWSTR},
@@ -83,6 +84,82 @@ pub fn pick_everything_executable(owner_window: isize) -> io::Result<Option<Path
         };
     }
 
+    // SAFETY: The dialog completed successfully and is still alive in the same apartment; the returned item
+    // owns its COM reference.
+    let item = unsafe { dialog.GetResult() }.map_err(windows_error)?;
+    // SAFETY: The live Shell item returns an owned, NUL-terminated filesystem string allocated by the COM
+    // task allocator.
+    let value = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(windows_error)?;
+    Ok(Some(take_shell_path(value)))
+}
+
+pub fn pick_upload_files(owner_window: isize) -> io::Result<Option<Vec<PathBuf>>> {
+    let _com = ComGuard::initialize()?;
+    // SAFETY: The current thread holds the STA guard; no aggregation is requested, and the typed interface
+    // owns its COM reference.
+    let dialog: IFileOpenDialog = unsafe {
+        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?
+    };
+    // SAFETY: The options are valid Shell file-open flags applied before Show on this STA thread.
+    unsafe {
+        dialog
+            .SetOptions(
+                FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_ALLOWMULTISELECT,
+            )
+            .map_err(windows_error)?;
+    }
+    let owner = (owner_window != 0).then_some(HWND(owner_window as *mut _));
+    // SAFETY: The optional owner is the initiating window's borrowed HWND; Show executes synchronously on
+    // this initialized STA.
+    if let Err(error) = unsafe { dialog.Show(owner) } {
+        return if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            Ok(None)
+        } else {
+            Err(windows_error(error))
+        };
+    }
+    // SAFETY: The dialog succeeded and stays alive in the same STA apartment; GetResults returns an owned
+    // IShellItemArray reference.
+    let array = unsafe { dialog.GetResults() }.map_err(windows_error)?;
+    // SAFETY: The Shell item array is valid on this STA thread and writes the count into a local u32.
+    let count = unsafe { array.GetCount() }.map_err(windows_error)?;
+    let mut paths = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        // SAFETY: index is strictly less than GetCount() for this live IShellItemArray.
+        let item = unsafe { array.GetItemAt(index) }.map_err(windows_error)?;
+        // SAFETY: The live Shell item returns an owned, NUL-terminated filesystem string allocated by COM.
+        let value = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(windows_error)?;
+        let path = take_shell_path(value);
+        if !path.as_os_str().is_empty() {
+            paths.push(path);
+        }
+    }
+    Ok((!paths.is_empty()).then_some(paths))
+}
+
+pub fn pick_upload_folder(owner_window: isize) -> io::Result<Option<PathBuf>> {
+    let _com = ComGuard::initialize()?;
+    // SAFETY: The current thread holds the STA guard; no aggregation is requested, and the typed interface
+    // owns its COM reference.
+    let dialog: IFileOpenDialog = unsafe {
+        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?
+    };
+    // SAFETY: The options are valid Shell folder-picker flags applied before Show on this STA thread.
+    unsafe {
+        dialog
+            .SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS)
+            .map_err(windows_error)?;
+    }
+    let owner = (owner_window != 0).then_some(HWND(owner_window as *mut _));
+    // SAFETY: The optional owner is the initiating window's borrowed HWND; Show executes synchronously on
+    // this initialized STA.
+    if let Err(error) = unsafe { dialog.Show(owner) } {
+        return if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+            Ok(None)
+        } else {
+            Err(windows_error(error))
+        };
+    }
     // SAFETY: The dialog completed successfully and is still alive in the same apartment; the returned item
     // owns its COM reference.
     let item = unsafe { dialog.GetResult() }.map_err(windows_error)?;

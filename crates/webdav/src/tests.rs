@@ -12,13 +12,17 @@ use std::{
 };
 
 use super::{
-    Endpoint, Failure, ResourcePath, download_file, download_tree, list_children, validate_endpoint,
+    Endpoint, Failure, RedirectReject, ResourcePath, copy_entry, create_directory,
+    create_unique_directory, delete_entry, download_file, download_tree, list_children, move_entry,
+    upload_file, upload_tree, validate_endpoint,
 };
+use asterfiles_domain::file_operations::ConflictAction;
 
 struct Request {
     method: String,
     path: String,
     headers: HashMap<String, String>,
+    body: Vec<u8>,
 }
 
 struct Server {
@@ -94,24 +98,53 @@ fn read_request(mut stream: &TcpStream) -> std::io::Result<Request> {
         }
     }
     // Closing with an unread body makes Windows reset the socket, which hides the status.
-    let length = headers
+    let mut body = Vec::new();
+    if let Some(length) = headers
         .get("content-length")
         .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(0);
-    let mut remaining = length;
-    let mut buffer = [0_u8; 1024];
-    while remaining > 0 {
-        let take = remaining.min(buffer.len());
-        let count = stream.read(&mut buffer[..take])?;
-        if count == 0 {
-            break;
+    {
+        let mut remaining = length;
+        let mut buffer = [0_u8; 4096];
+        while remaining > 0 {
+            let take = remaining.min(buffer.len());
+            let count = stream.read(&mut buffer[..take])?;
+            if count == 0 {
+                break;
+            }
+            body.extend_from_slice(&buffer[..count]);
+            remaining -= count;
         }
-        remaining -= count;
+    } else if headers
+        .get("transfer-encoding")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
+    {
+        loop {
+            let mut size_line = Vec::new();
+            while !size_line.ends_with(b"\r\n") {
+                if stream.read(&mut one)? == 0 {
+                    break;
+                }
+                size_line.push(one[0]);
+            }
+            let size_str = String::from_utf8_lossy(&size_line);
+            let size = usize::from_str_radix(size_str.trim(), 16).unwrap_or(0);
+            if size == 0 {
+                let mut trailer = [0_u8; 2];
+                let _ = stream.read_exact(&mut trailer);
+                break;
+            }
+            let mut chunk = vec![0_u8; size];
+            stream.read_exact(&mut chunk)?;
+            body.extend_from_slice(&chunk);
+            let mut crlf = [0_u8; 2];
+            let _ = stream.read_exact(&mut crlf);
+        }
     }
     Ok(Request {
         method,
         path,
         headers,
+        body,
     })
 }
 
@@ -646,4 +679,675 @@ fn working_set() -> u64 {
 #[allow(dead_code)]
 fn _touch_counter(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct MockDavState {
+    files: HashMap<String, Vec<u8>>,
+    dirs: std::collections::HashSet<String>,
+    requests: Vec<(String, String)>,
+    reject_copy: bool,
+    reject_move: bool,
+    reject_delete_temp: bool,
+    case_insensitive: bool,
+}
+
+impl MockDavState {
+    fn new() -> Self {
+        let mut dirs = std::collections::HashSet::new();
+        dirs.insert("/dav/mount".to_owned());
+        Self {
+            dirs,
+            ..Default::default()
+        }
+    }
+
+    fn normalize_key(&self, raw_path: &str) -> String {
+        let parsed =
+            ResourcePath::parse_href(raw_path, "127.0.0.1", 1, false, &ResourcePath::root())
+                .map(|path| path.canonical())
+                .unwrap_or_else(|_| raw_path.trim_end_matches('/').to_owned());
+        if self.case_insensitive {
+            parsed.to_ascii_lowercase()
+        } else {
+            parsed
+        }
+    }
+
+    fn find_file(&self, path: &str) -> Option<(&String, &Vec<u8>)> {
+        let needle = self.normalize_key(path);
+        self.files
+            .iter()
+            .find(|(key, _)| self.normalize_key(key) == needle)
+    }
+
+    fn find_dir(&self, path: &str) -> Option<&String> {
+        let needle = self.normalize_key(path);
+        self.dirs
+            .iter()
+            .find(|key| self.normalize_key(key) == needle)
+    }
+}
+
+fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
+    serve(move |request, mut stream| {
+        let req_path = url::Url::parse(&format!("http://127.0.0.1{}", request.path))
+            .map(|url| url.path().to_owned())
+            .unwrap_or_else(|_| request.path.clone());
+        let canonical =
+            ResourcePath::parse_href(&req_path, "127.0.0.1", 1, false, &ResourcePath::root())
+                .map(|p| p.canonical())
+                .unwrap_or_else(|_| req_path.clone());
+        let mut guard = state.lock().unwrap();
+        guard
+            .requests
+            .push((request.method.clone(), canonical.clone()));
+        match request.method.as_str() {
+            "PROPFIND" => {
+                if let Some((actual_path, bytes)) = guard.find_file(&canonical) {
+                    let href = ResourcePath::parse_root(actual_path)
+                        .unwrap()
+                        .encode_url_path(false);
+                    let xml = format!(
+                        r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+                        bytes.len()
+                    );
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                } else if let Some(actual_path) = guard.find_dir(&canonical) {
+                    let href = ResourcePath::parse_root(actual_path)
+                        .unwrap()
+                        .encode_url_path(true);
+                    let xml = format!(
+                        r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#
+                    );
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                } else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    );
+                }
+            }
+            "MKCOL" => {
+                if guard.find_dir(&canonical).is_some() || guard.find_file(&canonical).is_some() {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                    );
+                } else {
+                    let parent = ResourcePath::parse_root(&canonical)
+                        .ok()
+                        .and_then(|p| p.parent())
+                        .map(|p| p.canonical())
+                        .unwrap_or_else(|| "/".to_owned());
+                    if guard.find_dir(&parent).is_none() {
+                        let _ =
+                            write!(stream, "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n");
+                    } else {
+                        guard.dirs.insert(canonical);
+                        let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                    }
+                }
+            }
+            "PUT" => {
+                guard.files.insert(canonical, request.body);
+                let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+            }
+            "MOVE" | "COPY" => {
+                let is_copy = request.method == "COPY";
+                if is_copy && guard.reject_copy {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    return;
+                }
+                if !is_copy && guard.reject_move {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    return;
+                }
+                let Some(dest_raw) = request.headers.get("destination").cloned() else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    return;
+                };
+                let dest_url = url::Url::parse(&dest_raw).unwrap();
+                let dest = ResourcePath::parse_href(
+                    dest_url.path(),
+                    "127.0.0.1",
+                    1,
+                    false,
+                    &ResourcePath::root(),
+                )
+                .unwrap()
+                .canonical();
+                let overwrite = request
+                    .headers
+                    .get("overwrite")
+                    .is_none_or(|v| v.eq_ignore_ascii_case("T"));
+                let dest_exists =
+                    guard.find_file(&dest).is_some() || guard.find_dir(&dest).is_some();
+                let same_ci = guard.case_insensitive
+                    && guard.normalize_key(&canonical) == guard.normalize_key(&dest);
+                if dest_exists && !overwrite && !same_ci {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    return;
+                }
+                if let Some((actual_src, bytes)) = guard
+                    .find_file(&canonical)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                {
+                    if !is_copy {
+                        guard.files.remove(&actual_src);
+                    }
+                    if let Some((actual_dest, _)) =
+                        guard.find_file(&dest).map(|(k, v)| (k.clone(), v.len()))
+                    {
+                        guard.files.remove(&actual_dest);
+                    }
+                    guard.files.insert(dest, bytes);
+                    let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                } else if let Some(actual_src) = guard.find_dir(&canonical).cloned() {
+                    let prefix = format!("{actual_src}/");
+                    let moved_dirs = guard
+                        .dirs
+                        .iter()
+                        .filter(|d| *d == &actual_src || d.starts_with(&prefix))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let moved_files = guard
+                        .files
+                        .iter()
+                        .filter(|(f, _)| f.starts_with(&prefix))
+                        .map(|(f, b)| (f.clone(), b.clone()))
+                        .collect::<Vec<_>>();
+                    if !is_copy {
+                        for d in &moved_dirs {
+                            guard.dirs.remove(d);
+                        }
+                        for (f, _) in &moved_files {
+                            guard.files.remove(f);
+                        }
+                    }
+                    for d in moved_dirs {
+                        let suffix = d.strip_prefix(&actual_src).unwrap_or("");
+                        guard.dirs.insert(format!("{dest}{suffix}"));
+                    }
+                    for (f, b) in moved_files {
+                        let suffix = f.strip_prefix(&actual_src).unwrap_or("");
+                        guard.files.insert(format!("{dest}{suffix}"), b);
+                    }
+                    let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                } else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    );
+                }
+            }
+            "DELETE" => {
+                if guard.reject_delete_temp && canonical.contains(".asterfiles-upload-") {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    return;
+                }
+                if let Some((actual, _)) = guard
+                    .find_file(&canonical)
+                    .map(|(k, v)| (k.clone(), v.len()))
+                {
+                    guard.files.remove(&actual);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+                    );
+                } else if let Some(actual) = guard.find_dir(&canonical).cloned() {
+                    let prefix = format!("{actual}/");
+                    guard
+                        .dirs
+                        .retain(|d| d != &actual && !d.starts_with(&prefix));
+                    guard.files.retain(|f, _| !f.starts_with(&prefix));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+                    );
+                } else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    );
+                }
+            }
+            _ => {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                );
+            }
+        }
+    })
+}
+
+#[test]
+fn webdav_write_operations_upload_mkcol_move_copy_and_delete() {
+    let state = Arc::new(Mutex::new(MockDavState::new()));
+    let (port, _server) = start_mock_dav(Arc::clone(&state));
+    let endpoint = endpoint(port);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let root_path = ResourcePath::parse_root("/dav/mount").unwrap();
+
+    // 1. MKCOL with special chars and unique increment
+    let dir = root_path.join_child("中文 a#b%c+d").unwrap();
+    create_directory(&endpoint, "secret", &dir, &cancel).unwrap();
+    assert_eq!(
+        create_directory(&endpoint, "secret", &dir, &cancel),
+        Err(Failure::Conflict)
+    );
+    let unique =
+        create_unique_directory(&endpoint, "secret", &root_path, "新建文件夹", &cancel).unwrap();
+    assert_eq!(unique.name(), Some("新建文件夹"));
+    let unique2 =
+        create_unique_directory(&endpoint, "secret", &root_path, "新建文件夹", &cancel).unwrap();
+    assert_eq!(unique2.name(), Some("新建文件夹 (2)"));
+
+    // 2. Upload file via temp PUT + MOVE (including Unicode & reserved chars)
+    let local_root =
+        std::env::temp_dir().join(format!("asterfiles-webdav-up-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local_root);
+    std::fs::create_dir_all(&local_root).unwrap();
+    let local_file = local_root.join("报告 #1+2%3.bin");
+    let payload = vec![0x5Au8; 600 * 1024];
+    std::fs::write(&local_file, &payload).unwrap();
+    let remote_file = dir.join_child("报告 #1+2%3.bin").unwrap();
+    let mut recorded_temps = Vec::new();
+    let mut progress_updates = Vec::new();
+    let finish = upload_file(
+        &endpoint,
+        "secret",
+        &local_file,
+        &remote_file,
+        false,
+        &cancel,
+        &mut |temp| recorded_temps.push(temp.canonical()),
+        &mut |sent, total| progress_updates.push((sent, total)),
+    )
+    .unwrap();
+    assert_eq!(finish.bytes, payload.len() as u64);
+    assert_eq!(recorded_temps.len(), 1);
+    assert!(recorded_temps[0].contains(".asterfiles-upload-"));
+    assert_eq!(
+        progress_updates.last().copied(),
+        Some((payload.len() as u64, payload.len() as u64))
+    );
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.files.get(&remote_file.canonical()), Some(&payload));
+        assert!(!guard.files.contains_key(&recorded_temps[0]));
+        let put_pos = guard
+            .requests
+            .iter()
+            .position(|(m, p)| m == "PUT" && p == &recorded_temps[0])
+            .unwrap();
+        let move_pos = guard
+            .requests
+            .iter()
+            .position(|(m, p)| m == "MOVE" && p == &recorded_temps[0])
+            .unwrap();
+        assert!(put_pos < move_pos);
+    }
+
+    // Conflict does not overwrite by default
+    assert_eq!(
+        upload_file(
+            &endpoint,
+            "secret",
+            &local_file,
+            &remote_file,
+            false,
+            &cancel,
+            &mut |_| {},
+            &mut |_, _| {},
+        ),
+        Err(Failure::Conflict)
+    );
+
+    // Invalid Windows names rejected before touching server
+    let bad_dest = dir.join_child("CON").unwrap();
+    assert_eq!(
+        upload_file(
+            &endpoint,
+            "secret",
+            &local_file,
+            &bad_dest,
+            false,
+            &cancel,
+            &mut |_| {},
+            &mut |_, _| {},
+        ),
+        Err(Failure::InvalidName)
+    );
+
+    // 3. Rename & Move (including case-only rename on case-insensitive server)
+    let renamed = dir.join_child("renamed.bin").unwrap();
+    move_entry(
+        &endpoint,
+        "secret",
+        &remote_file,
+        &renamed,
+        false,
+        false,
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key(&renamed.canonical())
+    );
+    assert!(
+        !state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key(&remote_file.canonical())
+    );
+    // Self-containment rejected
+    assert_eq!(
+        move_entry(
+            &endpoint,
+            "secret",
+            &dir,
+            &dir.join_child("nested").unwrap(),
+            true,
+            false,
+            &cancel
+        ),
+        Err(Failure::SelfContainment)
+    );
+    state.lock().unwrap().case_insensitive = true;
+    let case_renamed = dir.join_child("Renamed.bin").unwrap();
+    move_entry(
+        &endpoint,
+        "secret",
+        &renamed,
+        &case_renamed,
+        false,
+        false,
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key(&case_renamed.canonical())
+    );
+    state.lock().unwrap().case_insensitive = false;
+
+    // 4. Copy
+    let copied = unique.join_child("Copied.bin").unwrap();
+    copy_entry(
+        &endpoint,
+        "secret",
+        &case_renamed,
+        &copied,
+        false,
+        false,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        state.lock().unwrap().files.get(&copied.canonical()),
+        Some(&payload)
+    );
+    assert_eq!(
+        copy_entry(
+            &endpoint,
+            "secret",
+            &case_renamed,
+            &copied,
+            false,
+            false,
+            &cancel
+        ),
+        Err(Failure::Conflict)
+    );
+
+    // 5. Delete (and root delete protection)
+    assert_eq!(
+        delete_entry(&endpoint, "secret", &root_path, true, &cancel),
+        Err(Failure::Protocol("root_immutable"))
+    );
+    delete_entry(&endpoint, "secret", &copied, false, &cancel).unwrap();
+    assert!(
+        !state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key(&copied.canonical())
+    );
+
+    let _ = std::fs::remove_dir_all(&local_root);
+}
+
+#[test]
+fn webdav_copy_unsupported_and_upload_temp_failure_cleanups() {
+    let state = Arc::new(Mutex::new(MockDavState::new()));
+    state.lock().unwrap().reject_copy = true;
+    state.lock().unwrap().reject_move = true;
+    state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/dav/mount/existing.txt".to_owned(), b"original".to_vec());
+    let (port, _server) = start_mock_dav(Arc::clone(&state));
+    let endpoint = endpoint(port);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let src = ResourcePath::parse_root("/dav/mount/existing.txt").unwrap();
+    let dst = ResourcePath::parse_root("/dav/mount/copy.txt").unwrap();
+
+    // Unsupported COPY returns explicit error and never leaves local/remote half-copy
+    assert_eq!(
+        copy_entry(&endpoint, "secret", &src, &dst, false, false, &cancel),
+        Err(Failure::UnsupportedCopy)
+    );
+    assert!(!state.lock().unwrap().files.contains_key(&dst.canonical()));
+
+    // Unsupported MOVE during temp-upload commit cleans up temp and never overwrites
+    let local_root =
+        std::env::temp_dir().join(format!("asterfiles-webdav-tempfail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local_root);
+    std::fs::create_dir_all(&local_root).unwrap();
+    let local_file = local_root.join("new.txt");
+    std::fs::write(&local_file, b"new-bytes").unwrap();
+    let err = upload_file(
+        &endpoint,
+        "secret",
+        &local_file,
+        &dst,
+        false,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(err, Failure::UnsupportedTempUpload);
+    assert_eq!(state.lock().unwrap().files.len(), 1);
+    assert_eq!(
+        state
+            .lock()
+            .unwrap()
+            .files
+            .get("/dav/mount/existing.txt")
+            .map(Vec::as_slice),
+        Some(b"original".as_slice())
+    );
+
+    // If temp DELETE also fails, reports exact temp_path via TempLeftover
+    state.lock().unwrap().reject_delete_temp = true;
+    let err = upload_file(
+        &endpoint,
+        "secret",
+        &local_file,
+        &dst,
+        false,
+        &cancel,
+        &mut |_| {},
+        &mut |_, _| {},
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        Failure::TempLeftover { ref reason, ref temp_path }
+        if **reason == Failure::UnsupportedTempUpload && temp_path.contains(".asterfiles-upload-")
+    ));
+    let _ = std::fs::remove_dir_all(&local_root);
+}
+
+#[test]
+fn webdav_tree_upload_handles_conflicts_and_rejects_cross_origin_write_redirect() {
+    let state = Arc::new(Mutex::new(MockDavState::new()));
+    let (port, _server) = start_mock_dav(Arc::clone(&state));
+    let ep = endpoint(port);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let local_root =
+        std::env::temp_dir().join(format!("asterfiles-webdav-treeup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local_root);
+    std::fs::create_dir_all(local_root.join("folder/sub")).unwrap();
+    std::fs::create_dir_all(local_root.join("folder/.asterfiles-cleanup")).unwrap();
+    std::fs::write(
+        local_root.join("folder/.asterfiles-cleanup/junk.bin"),
+        b"ignore",
+    )
+    .unwrap();
+    std::fs::write(local_root.join("folder/a.txt"), b"hello").unwrap();
+    std::fs::write(local_root.join("folder/sub/b.txt"), b"world").unwrap();
+
+    let remote_root = ResourcePath::parse_root("/dav/mount").unwrap();
+    let finish = upload_tree(
+        &ep,
+        "secret",
+        &local_root.join("folder"),
+        &remote_root,
+        &cancel,
+        &mut |_, _, _| ConflictAction::Skip,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(finish.path.canonical(), "/dav/mount/folder");
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(
+            guard
+                .files
+                .get("/dav/mount/folder/a.txt")
+                .map(Vec::as_slice),
+            Some(b"hello".as_slice())
+        );
+        assert_eq!(
+            guard
+                .files
+                .get("/dav/mount/folder/sub/b.txt")
+                .map(Vec::as_slice),
+            Some(b"world".as_slice())
+        );
+        assert!(
+            !guard
+                .files
+                .contains_key("/dav/mount/folder/.asterfiles-cleanup/junk.bin")
+        );
+    }
+
+    // Re-upload with KeepBoth creates folder (2)
+    let finish2 = upload_tree(
+        &ep,
+        "secret",
+        &local_root.join("folder"),
+        &remote_root,
+        &cancel,
+        &mut |_, _, _| ConflictAction::KeepBoth,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(finish2.path.canonical(), "/dav/mount/folder (2)");
+
+    // Cross-origin redirect on write request (MKCOL) is rejected
+    let (redir_port, _redir_server) = serve(|_req, mut stream| {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://evil.example/dav/mount/evil\r\nContent-Length: 0\r\n\r\n"
+        );
+    });
+    let redir_ep = endpoint(redir_port);
+    assert_eq!(
+        create_directory(
+            &redir_ep,
+            "secret",
+            &remote_root.join_child("evil").unwrap(),
+            &cancel
+        ),
+        Err(Failure::Redirect(RedirectReject::CrossOrigin))
+    );
+
+    let _ = std::fs::remove_dir_all(&local_root);
+}
+
+#[test]
+fn webdav_upload_cancel_mid_stream_cleans_up_temp_file() {
+    let state = Arc::new(Mutex::new(MockDavState::new()));
+    let (port, _server) = start_mock_dav(Arc::clone(&state));
+    let ep = endpoint(port);
+    let local_root =
+        std::env::temp_dir().join(format!("asterfiles-webdav-cancelup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local_root);
+    std::fs::create_dir_all(&local_root).unwrap();
+    let local_file = local_root.join("big.bin");
+    std::fs::write(&local_file, vec![0x11u8; 1024 * 1024]).unwrap();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_in_progress = Arc::clone(&cancel);
+    let dest = ResourcePath::parse_root("/dav/mount/big.bin").unwrap();
+    let err = upload_file(
+        &ep,
+        "secret",
+        &local_file,
+        &dest,
+        false,
+        &cancel,
+        &mut |_| {},
+        &mut |sent, _| {
+            if sent > 0 {
+                cancel_in_progress.store(true, Ordering::Release);
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, Failure::Cancelled);
+    let guard = state.lock().unwrap();
+    assert!(!guard.files.contains_key("/dav/mount/big.bin"));
+    assert!(guard.files.is_empty());
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&local_root);
 }

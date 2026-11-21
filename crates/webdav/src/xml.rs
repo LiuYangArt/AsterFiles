@@ -55,6 +55,40 @@ struct ResponseBuild {
     in_success_prop: bool,
 }
 
+pub fn parse_propfind_target<R>(
+    reader: R,
+    origin_host: &str,
+    origin_port: u16,
+    origin_https: bool,
+    connection_root: &ResourcePath,
+    target: &ResourcePath,
+) -> Result<Option<ListedItem>, XmlFailure>
+where
+    R: BufRead,
+{
+    let mut found = None;
+    let stats = parse_propfind_with_mode(
+        reader,
+        origin_host,
+        origin_port,
+        origin_https,
+        connection_root,
+        target,
+        true,
+        |item| {
+            if found.is_none() {
+                found = Some(item);
+            }
+            Ok(())
+        },
+    )?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    let _ = stats;
+    Ok(None)
+}
+
 pub fn parse_propfind<R, F>(
     reader: R,
     origin_host: &str,
@@ -62,6 +96,33 @@ pub fn parse_propfind<R, F>(
     origin_https: bool,
     connection_root: &ResourcePath,
     directory: &ResourcePath,
+    on_item: F,
+) -> Result<ParseStats, XmlFailure>
+where
+    R: BufRead,
+    F: FnMut(ListedItem) -> io::Result<()>,
+{
+    parse_propfind_with_mode(
+        reader,
+        origin_host,
+        origin_port,
+        origin_https,
+        connection_root,
+        directory,
+        false,
+        on_item,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_propfind_with_mode<R, F>(
+    reader: R,
+    origin_host: &str,
+    origin_port: u16,
+    origin_https: bool,
+    connection_root: &ResourcePath,
+    directory: &ResourcePath,
+    include_self_only: bool,
     mut on_item: F,
 ) -> Result<ParseStats, XmlFailure>
 where
@@ -191,6 +252,7 @@ where
                                     origin_https,
                                     connection_root,
                                     directory,
+                                    include_self_only,
                                     &mut seen,
                                 ) {
                                     ResponseClass::Item(item) => {
@@ -246,6 +308,7 @@ enum ResponseClass {
     Ignore,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_response(
     response: ResponseBuild,
     origin_host: &str,
@@ -253,6 +316,7 @@ fn accept_response(
     origin_https: bool,
     connection_root: &ResourcePath,
     directory: &ResourcePath,
+    include_self_only: bool,
     seen: &mut std::collections::HashSet<String>,
 ) -> ResponseClass {
     let Some(href) = response.href else {
@@ -272,6 +336,22 @@ fn accept_response(
         Err(_) => return ResponseClass::Error,
     };
     let success = response.propstats.iter().find(|prop| prop.success);
+    if include_self_only {
+        if path != *directory {
+            return ResponseClass::Ignore;
+        }
+        let Some(success) = success else {
+            return ResponseClass::Ignore;
+        };
+        let name = path.name().unwrap_or_default().to_owned();
+        return ResponseClass::Item(ListedItem {
+            name,
+            path,
+            is_directory: success.is_directory,
+            size: success.size,
+            modified: success.modified,
+        });
+    }
     if path == *directory {
         return if success.is_some() {
             ResponseClass::Ignore

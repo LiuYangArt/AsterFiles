@@ -27,18 +27,23 @@ pub(super) fn wire_operations(
     });
     let state_for_paste = state.clone();
     let clipboard_for_paste = clipboard_sender;
+    let directory_for_paste = workers.directory.clone();
     ui.on_paste_files(move || {
-        request_clipboard_paste(&state_for_paste, &clipboard_for_paste);
+        request_clipboard_paste(&state_for_paste, &clipboard_for_paste, &directory_for_paste);
     });
 
-    rename_submission::wire(ui, state, &operation_sender);
+    rename_submission::wire(ui, state, &operation_sender, &workers.directory);
 
     let weak = ui.as_weak();
     let state_for_delete = state.clone();
     let sender_for_delete = operation_sender.clone();
     let delete_weak = confirmations.delete.clone();
     ui.on_request_delete(move |permanent| {
-        if permanent {
+        let remote = state_for_delete
+            .lock()
+            .ok()
+            .is_some_and(|app| webdav_ui::location_is_remote(&app));
+        if permanent || remote {
             if let (Some(ui), Some(delete_ui)) = (weak.upgrade(), delete_weak.upgrade()) {
                 request_permanent_delete(&state_for_delete, &ui, &delete_ui);
             }
@@ -82,10 +87,13 @@ pub(super) fn wire_close(
     let state_for_close = state.clone();
     let exit_weak = confirmations.exit.clone();
     ui.on_request_close(move || {
-        let action = state_for_close
+        let mut action = state_for_close
             .lock()
             .map(|app| app.request_window_close(state_for_close.window_id))
             .unwrap_or(WindowCloseAction::Ignore);
+        if action == WindowCloseAction::ExitApplication && webdav_ui::has_active_transfer() {
+            action = WindowCloseAction::ConfirmApplicationExit;
+        }
         match action {
             WindowCloseAction::ConfirmApplicationExit => {
                 if let (Some(ui), Some(exit_ui)) = (weak.upgrade(), exit_weak.upgrade()) {

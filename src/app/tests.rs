@@ -6162,6 +6162,7 @@ fn issue_102_drop_preparation_defers_copy_move_rejection_to_worker() {
     for effect in [DropEffect::Copy, DropEffect::Move, DropEffect::Link] {
         let prepared = prepare_drop_operation(DropIntent {
             paths: vec![source.clone()],
+            remote_sources: None,
             target: DropTarget::Directory(target.clone()),
             effect,
             right_button: false,
@@ -7399,8 +7400,9 @@ fn rename_submission_uses_the_complete_edited_name_for_local_and_unc_paths() {
         let shared = Arc::new(Mutex::new(app));
         let state = WindowSessions::new(shared.clone(), window_id);
         let (sender, receiver) = mpsc::channel();
+        let (dir_sender, _dir_rx) = mpsc::channel();
 
-        submit_rename(&state, &sender, "new.md").unwrap();
+        submit_rename(&state, &sender, &dir_sender, "new.md").unwrap();
 
         let request = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(
@@ -7703,6 +7705,7 @@ fn drop_preflight_preserves_paths_and_builds_operation_items() {
     let PreparedDrop::Operation(kind, items) =
         prepare_drop_operation(platform::windows::drag_drop::DropIntent {
             paths: vec![source.clone()],
+            remote_sources: None,
             target: platform::windows::drag_drop::DropTarget::Directory(target.clone()),
             effect: platform::windows::drag_drop::DropEffect::Copy,
             right_button: false,
@@ -7745,6 +7748,7 @@ fn link_drop_preflight_uses_numbered_shortcut_destination() {
     let PreparedDrop::Shortcuts(shortcuts) =
         prepare_drop_operation(platform::windows::drag_drop::DropIntent {
             paths: vec![source.clone()],
+            remote_sources: None,
             target: platform::windows::drag_drop::DropTarget::Directory(target.clone()),
             effect: platform::windows::drag_drop::DropEffect::Link,
             right_button: false,
@@ -7784,6 +7788,7 @@ fn link_drop_reserves_distinct_names_for_same_named_sources() {
     let PreparedDrop::Shortcuts(shortcuts) =
         prepare_drop_operation(platform::windows::drag_drop::DropIntent {
             paths: vec![first.clone(), second.clone()],
+            remote_sources: None,
             target: platform::windows::drag_drop::DropTarget::Directory(target.clone()),
             effect: platform::windows::drag_drop::DropEffect::Link,
             right_button: false,
@@ -9010,6 +9015,7 @@ fn right_drop_intent(
 ) -> platform::windows::drag_drop::DropIntent {
     platform::windows::drag_drop::DropIntent {
         paths,
+        remote_sources: None,
         target: platform::windows::drag_drop::DropTarget::Directory(target),
         effect: platform::windows::drag_drop::DropEffect::Move,
         right_button: true,
@@ -9593,4 +9599,215 @@ fn issue_171_semantic_palette_preserves_both_themes() {
             );
         }
     }
+}
+
+#[test]
+fn issue_158_webdav_menus_delete_confirmation_cut_and_rename_preserve_remote_boundaries() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut app = AppState::new_for_test(vec![PathBuf::from(r"C:\local")], 0, [0, 1, 2, 3]);
+    let place = crate::domain::WebDavPlace {
+        connection_id: 77,
+        revision: 1,
+        root: "/dav/mount".to_owned(),
+        path: "/dav/mount".to_owned(),
+    };
+    let tab = app.tab_mut(TabId(1)).unwrap();
+    let (request_id, _) = tab.begin_navigation(
+        NavigationLocation::WebDav(place.clone()),
+        NavigationKind::Normal,
+    );
+    let file_entry = FileEntry {
+        id: EntryId(10),
+        original_name: "report.txt".into(),
+        display_name: "report.txt".to_owned(),
+        name_highlights: Vec::new(),
+        path: PathBuf::new().into(),
+        kind: crate::domain::EntryKind::File,
+        open_target: None,
+        library_source_index: None,
+        icon_requires_path: false,
+        parent_display: String::new(),
+        size_bytes: Some(12),
+        folder_size: FolderSizeState::NotIndexed,
+        modified: None,
+        created: None,
+        webdav: Some(crate::domain::WebDavEntry {
+            connection_id: 77,
+            revision: 1,
+            root: "/dav/mount".to_owned(),
+            path: "/dav/mount/report.txt".to_owned(),
+        }),
+    };
+    let dir_entry = FileEntry {
+        id: EntryId(11),
+        original_name: "docs".into(),
+        display_name: "docs".to_owned(),
+        name_highlights: Vec::new(),
+        path: PathBuf::new().into(),
+        kind: crate::domain::EntryKind::Directory,
+        open_target: None,
+        library_source_index: None,
+        icon_requires_path: false,
+        parent_display: String::new(),
+        size_bytes: None,
+        folder_size: FolderSizeState::NotIndexed,
+        modified: None,
+        created: None,
+        webdav: Some(crate::domain::WebDavEntry {
+            connection_id: 77,
+            revision: 1,
+            root: "/dav/mount".to_owned(),
+            path: "/dav/mount/docs".to_owned(),
+        }),
+    };
+    assert!(tab.accept_directory_batch(
+        request_id,
+        vec![file_entry, dir_entry],
+        DirectoryViewPreference::default()
+    ));
+    assert!(tab.finish_remote_directory(
+        request_id,
+        NavigationLocation::WebDav(place.clone()),
+        DirectoryViewPreference::default(),
+        None
+    ));
+    let tab = app.tab_mut(TabId(1)).unwrap();
+    tab.select_entry(EntryId(10), false, false);
+
+    // 1. Menus expose write actions and permanent delete
+    let bg_rows = webdav_ui::background_menu_rows(Language::Chinese, false);
+    assert!(
+        bg_rows
+            .iter()
+            .any(|r| r.id == webdav_ui::CMD_WEBDAV_NEW_FOLDER)
+    );
+    assert!(
+        bg_rows
+            .iter()
+            .any(|r| r.id == webdav_ui::CMD_WEBDAV_UPLOAD_FILES)
+    );
+    assert!(
+        bg_rows
+            .iter()
+            .any(|r| r.id == webdav_ui::CMD_WEBDAV_UPLOAD_FOLDER)
+    );
+    let entry_rows = webdav_ui::entry_menu_rows(Language::Chinese, false, 1, false);
+    assert!(
+        entry_rows
+            .iter()
+            .any(|r| r.id == webdav_ui::CMD_WEBDAV_RENAME)
+    );
+    assert!(
+        entry_rows
+            .iter()
+            .any(|r| r.id == webdav_ui::CMD_WEBDAV_DELETE)
+    );
+
+    // 2. Rename loaded WebDAV entry keeps EntryId & selection and updates path
+    let renamed_id = app
+        .tab_mut(TabId(1))
+        .unwrap()
+        .rename_loaded_webdav_entry(
+            77,
+            "/dav/mount/report.txt",
+            "final.txt",
+            "/dav/mount/final.txt",
+        )
+        .unwrap();
+    assert_eq!(renamed_id, EntryId(10));
+    let renamed = app
+        .tab(TabId(1))
+        .unwrap()
+        .visible_entry(EntryId(10))
+        .unwrap();
+    assert_eq!(renamed.display_name, "final.txt");
+    assert_eq!(
+        renamed.webdav.as_ref().map(|w| w.path.as_str()),
+        Some("/dav/mount/final.txt")
+    );
+    assert_eq!(app.tab(TabId(1)).unwrap().selected, [EntryId(10)]);
+
+    // 3. Delete confirmation explains remote permanent deletion and cancel clears pending
+    let shared = Arc::new(Mutex::new(app));
+    let state = WindowSessions::new(shared.clone(), WindowId(1));
+    let ui = AppWindow::new().unwrap();
+    let delete_ui = ConfirmationWindow::new().unwrap();
+    request_permanent_delete(&state, &ui, &delete_ui);
+    assert!(delete_ui.get_detail_text().as_str().contains("回收站"));
+    assert!(shared.lock().unwrap().pending_webdav_delete.is_some());
+    shared.lock().unwrap().pending_webdav_delete = None;
+
+    // 4. Cut & clipboard superseding
+    let (clip_tx, _clip_rx) = mpsc::channel();
+    request_clipboard_write(&state, &clip_tx, true);
+    {
+        let app = shared.lock().unwrap();
+        let entry = app
+            .tab(TabId(1))
+            .unwrap()
+            .visible_entry(EntryId(10))
+            .unwrap();
+        assert!(webdav_ui::is_entry_cut(&app, entry));
+    }
+    let next_seq = shared
+        .lock()
+        .unwrap()
+        .clipboard_sequence
+        .unwrap_or(0)
+        .wrapping_add(1);
+    apply_clipboard_snapshot(
+        &mut shared.lock().unwrap(),
+        next_seq,
+        Some(platform::windows::clipboard::ClipboardFileList {
+            operation: platform::windows::clipboard::ClipboardOperation::Copy,
+            paths: vec![PathBuf::from(r"C:\local\other.txt")],
+        }),
+    );
+    assert!(shared.lock().unwrap().webdav_clipboard.is_none());
+
+    // 5. Invalid Windows filename on WebDAV rename is rejected before network call
+    {
+        let mut app = shared.lock().unwrap();
+        let req = app.tab(TabId(1)).unwrap().latest_request();
+        app.rename_targets.insert(
+            WindowId(1),
+            actions::EntryTarget {
+                tab: actions::ActionTarget {
+                    window_id: WindowId(1),
+                    tab_id: TabId(1),
+                    request_id: req,
+                },
+                entry_id: EntryId(10),
+            },
+        );
+    }
+    let (op_tx, _op_rx) = mpsc::channel();
+    let (dir_tx, _dir_rx) = mpsc::channel();
+    assert!(submit_rename(&state, &op_tx, &dir_tx, "CON").is_err());
+
+    // 6. Remote drag payload & paste eligibility preserve connection and directory flags
+    let remote_drag = webdav_ui::remote_drag_payload_for_entries(&[DraggedEntry::Remote {
+        id: EntryId(11),
+        identity: crate::domain::WebDavEntry {
+            connection_id: 77,
+            revision: 1,
+            root: "/dav/mount".to_owned(),
+            path: "/dav/mount/docs".to_owned(),
+        },
+        name: "docs".to_owned(),
+        size: None,
+        is_directory: true,
+    }])
+    .unwrap();
+    assert_eq!(remote_drag.connection_id, 77);
+    assert!(remote_drag.items[0].is_directory);
+    assert!(webdav_ui::can_paste_into_remote(
+        &shared.lock().unwrap(),
+        &place
+    ));
+    apply_clipboard_snapshot(&mut shared.lock().unwrap(), next_seq.wrapping_add(1), None);
+    assert!(!webdav_ui::can_paste_into_remote(
+        &shared.lock().unwrap(),
+        &place
+    ));
 }
