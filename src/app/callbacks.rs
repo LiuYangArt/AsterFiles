@@ -1,7 +1,7 @@
 use super::*;
 
 mod address;
-mod context_menu;
+pub(super) mod context_menu;
 mod file_list;
 mod navigation;
 mod operations;
@@ -32,7 +32,7 @@ pub(super) fn wire_callbacks(
     shell_menu_worker: platform::windows::context_menu::ShellMenuWorker,
     quick_menu: SharedQuickMenu,
     state: WindowSessions,
-) {
+) -> Rc<dyn Fn(i32)> {
     let workers = WorkerSenders {
         network_login: network_login_ui,
         network_login_state,
@@ -71,7 +71,7 @@ pub(super) fn wire_callbacks(
     let context_anchor = Arc::new(Mutex::new((false, 240_i32, 180_i32)));
     context_menu::wire_open(ui, &state, &workers, &quick_menu, context_anchor.clone());
     context_menu::wire_interaction(ui, &workers, &quick_menu);
-    context_menu::wire_command(
+    let invoke_context_command = context_menu::build_command_invoker(
         ui,
         &state,
         &workers,
@@ -81,4 +81,5 @@ pub(super) fn wire_callbacks(
     );
     operations::wire_operations(ui, &state, &workers, &confirmations);
     operations::wire_close(ui, &state, &confirmations);
+    invoke_context_command
 }

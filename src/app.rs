@@ -322,9 +322,11 @@ struct WindowRuntime {
     sessions: WindowSessions,
     _native_drop_timer: slint::Timer,
     _rectangle_selection_timer: Rc<slint::Timer>,
-    _quick_menu: SharedQuickMenu,
-    _quick_submenu_timer: Rc<slint::Timer>,
+    quick_menu: SharedQuickMenu,
+    quick_submenu_timer: Rc<slint::Timer>,
     _quick_menu_prewarm_timer: slint::Timer,
+    shell_menu_worker: platform::windows::context_menu::ShellMenuWorker,
+    invoke_context_command: Rc<dyn Fn(i32)>,
     quick_menu_popup: QuickMenuPopupRuntime,
 }
 
@@ -3435,7 +3437,7 @@ pub fn run(
     let quick_menu_popup = create_quick_menu_popup(&ui, &scoped_state)?;
     wire_root_popup_callbacks(&quick_menu_popup.root, initial_window_id);
 
-    wire_callbacks(
+    let invoke_context_command = wire_callbacks(
         &ui,
         network_login_ui.as_weak(),
         network_login.clone(),
@@ -3458,7 +3460,7 @@ pub fn run(
         quick_menu.clone(),
         scoped_state.clone(),
     );
-    let quick_submenu_timer = wire_context_submenu_hover(&ui);
+    let quick_submenu_timer = Rc::new(slint::Timer::default());
     let quick_menu_prewarm_timer = wire_quick_menu_prewarm(
         &ui,
         scoped_state.clone(),
@@ -3725,9 +3727,11 @@ pub fn run(
                 sessions: scoped_state.clone(),
                 _native_drop_timer: drag_drop_target_timer,
                 _rectangle_selection_timer: rectangle_selection_timer,
-                _quick_menu: quick_menu.clone(),
-                _quick_submenu_timer: quick_submenu_timer.clone(),
+                quick_menu: quick_menu.clone(),
+                quick_submenu_timer: quick_submenu_timer.clone(),
                 _quick_menu_prewarm_timer: quick_menu_prewarm_timer,
+                shell_menu_worker: shell_menu_worker.clone(),
+                invoke_context_command,
                 quick_menu_popup,
             },
         );
@@ -4712,7 +4716,7 @@ fn install_app_window_at(
         placement.width as f32,
         placement.height as f32,
     ));
-    wire_callbacks(
+    let invoke_context_command = wire_callbacks(
         &ui,
         senders.network_login.clone(),
         senders.network_login_state.clone(),
@@ -4735,7 +4739,7 @@ fn install_app_window_at(
         quick_menu.clone(),
         scoped.clone(),
     );
-    let quick_submenu_timer = wire_context_submenu_hover(&ui);
+    let quick_submenu_timer = Rc::new(slint::Timer::default());
     let quick_menu_prewarm_timer = wire_quick_menu_prewarm(
         &ui,
         scoped.clone(),
@@ -4777,9 +4781,11 @@ fn install_app_window_at(
                 sessions: scoped.clone(),
                 _native_drop_timer: native_drop_timer,
                 _rectangle_selection_timer: rectangle_selection_timer,
-                _quick_menu: quick_menu.clone(),
-                _quick_submenu_timer: quick_submenu_timer.clone(),
+                quick_menu: quick_menu.clone(),
+                quick_submenu_timer: quick_submenu_timer.clone(),
                 _quick_menu_prewarm_timer: quick_menu_prewarm_timer,
+                shell_menu_worker: senders.shell_menu.clone(),
+                invoke_context_command,
                 quick_menu_popup,
             },
         );
@@ -5145,15 +5151,32 @@ fn selected_paths_for_tab(tab: &TabSession) -> Vec<PathBuf> {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct FileHitGeometry {
+    #[cfg(test)]
     list_left: f32,
+    #[cfg(test)]
     list_top: f32,
     viewport_x: f32,
+    #[cfg(test)]
     viewport_y: f32,
     viewport_width: f32,
     columns_width: f32,
 }
 
 impl FileHitGeometry {
+    fn details(viewport_x: f32, viewport_width: f32, columns_width: f32) -> Self {
+        Self {
+            viewport_x,
+            viewport_width,
+            columns_width,
+            #[cfg(test)]
+            list_left: 0.0,
+            #[cfg(test)]
+            list_top: 0.0,
+            #[cfg(test)]
+            viewport_y: 0.0,
+        }
+    }
+
     fn details_range(self) -> (f32, f32) {
         (
             16.0_f32.max(16.0 + self.viewport_x),
@@ -5162,6 +5185,7 @@ impl FileHitGeometry {
         )
     }
 
+    #[cfg(test)]
     fn details_contains(self, window_x: f32) -> bool {
         let local_x = window_x - self.list_left;
         let (left, right) = self.details_range();
@@ -5169,6 +5193,7 @@ impl FileHitGeometry {
     }
 }
 
+#[cfg(test)]
 fn directory_entry_at_visual_point(
     app: &AppState,
     tab: &TabSession,
@@ -5210,6 +5235,7 @@ fn directory_entry_at_visual_point(
         }
     }
 }
+#[cfg(test)]
 fn context_target_at(
     state: &SharedSessions,
     window_x: f32,
@@ -5966,6 +5992,34 @@ struct QuickMenuSnapshot {
     captured_at: Instant,
 }
 
+struct QuickMenuViewState {
+    filtered_rows: Vec<ContextCommandRow>,
+    search_query: String,
+    active_index: i32,
+    shell_loading: bool,
+    submenu_active_index: i32,
+    submenu_open: bool,
+    submenu_loading: bool,
+    submenu_anchor_y: f32,
+    submenu_parent_anchor_y: f32,
+}
+
+impl Default for QuickMenuViewState {
+    fn default() -> Self {
+        Self {
+            filtered_rows: Vec::new(),
+            search_query: String::new(),
+            active_index: -1,
+            shell_loading: false,
+            submenu_active_index: -1,
+            submenu_open: false,
+            submenu_loading: false,
+            submenu_anchor_y: 0.0,
+            submenu_parent_anchor_y: 0.0,
+        }
+    }
+}
+
 #[derive(Default)]
 struct QuickMenuState {
     next_request: u64,
@@ -5974,6 +6028,7 @@ struct QuickMenuState {
     all_rows: Vec<ContextCommandRow>,
     built_in_rows: Vec<ContextCommandRow>,
     submenu_rows: Vec<ContextCommandRow>,
+    view: QuickMenuViewState,
     submenu_history: Vec<(u64, Vec<ContextCommandRow>)>,
     submenu_tokens: HashMap<i32, u64>,
     create_submenu_token: Option<u64>,
@@ -6737,13 +6792,9 @@ fn project_shell_menu_items(
 }
 
 fn project_context_submenu(ui: &AppWindow, menu: &SharedQuickMenu) {
-    let rows = menu
-        .lock()
-        .map(|menu| menu.submenu_rows.clone())
-        .unwrap_or_default();
-    ui.set_context_submenu_active_index(first_enabled_context_index(&rows));
-    ui.set_context_submenu_content_height(context_menu_content_height(&rows));
-    ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
+    if let Ok(mut menu) = menu.lock() {
+        menu.view.submenu_active_index = first_enabled_context_index(&menu.submenu_rows);
+    }
     if let Some(window_id) = window_id_for_ui(ui) {
         update_open_submenu_projection(window_id);
     }
@@ -6791,64 +6842,112 @@ fn submenu_request_is_duplicate(
     submenu_is_open && active_token == Some(requested_token)
 }
 
-fn wire_context_submenu_hover(ui: &AppWindow) -> Rc<slint::Timer> {
-    let timer = Rc::new(slint::Timer::default());
-    let timer_for_hover = timer.clone();
-    let weak = ui.as_weak();
-    ui.on_hover_context_submenu(move |encoded_index| {
-        timer_for_hover.stop();
-        if encoded_index == i32::MIN + 1 {
-            if let Some(ui) = weak.upgrade() {
-                ui.invoke_close_context_submenu();
-            }
-            return;
+fn cancel_context_submenu_hover(window_id: WindowId) {
+    WINDOW_RUNTIMES.with_borrow(|runtimes| {
+        if let Some(runtime) = runtimes.get(&window_id) {
+            runtime.quick_submenu_timer.stop();
         }
-        let weak = weak.clone();
-        timer_for_hover.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(250),
-            move || {
-                if let Some(ui) = weak.upgrade() {
-                    let window_id = window_id_for_ui(&ui);
-                    trace_quick_menu(
-                        "quick_menu_hover_timer_fired",
-                        format!(
-                            "window={:?} encoded_index={} menu_open={}",
-                            window_id.map(|window_id| window_id.0),
-                            encoded_index,
-                            ui.get_context_menu_open(),
-                        ),
-                    );
-                    ui.invoke_open_context_submenu(encoded_index);
-                    if let Some(window_id) = window_id {
-                        let parent_depth = (encoded_index < 0).then(|| {
-                            WINDOW_RUNTIMES.with_borrow(|runtimes| {
-                                runtimes
-                                    .get(&window_id)
-                                    .and_then(|runtime| {
-                                        runtime
-                                            .quick_menu_popup
-                                            .session
-                                            .branches()
-                                            .len()
-                                            .checked_sub(2)
-                                    })
-                                    .unwrap_or(0)
-                            })
-                        });
-                        open_quick_submenu_popup(
-                            window_id,
-                            ui.get_context_submenu_anchor_y(),
-                            parent_depth,
-                        );
-                    }
-                }
-            },
-        );
     });
-    let timer_for_cancel = timer.clone();
-    ui.on_cancel_context_submenu_hover(move || timer_for_cancel.stop());
-    timer
+}
+
+fn invoke_context_command_for_window(window_id: WindowId, command_id: i32) {
+    let invoker = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+        runtimes
+            .get(&window_id)
+            .map(|runtime| runtime.invoke_context_command.clone())
+    });
+    if let Some(invoker) = invoker {
+        invoker(command_id);
+    }
+}
+
+fn open_context_submenu_for_window(window_id: WindowId, encoded_index: i32) {
+    let target = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+        let runtime = runtimes.get(&window_id)?;
+        Some((
+            runtime.ui.clone_strong(),
+            runtime.quick_menu.clone(),
+            runtime.shell_menu_worker.clone(),
+        ))
+    });
+    if let Some((ui, quick_menu, shell_menu_worker)) = target {
+        callbacks::context_menu::open_context_submenu(
+            &ui,
+            &quick_menu,
+            &shell_menu_worker,
+            encoded_index,
+        );
+    }
+}
+
+fn close_context_submenu_for_window(window_id: WindowId) {
+    let target = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+        let runtime = runtimes.get(&window_id)?;
+        Some((runtime.ui.clone_strong(), runtime.quick_menu.clone()))
+    });
+    if let Some((ui, quick_menu)) = target {
+        callbacks::context_menu::close_context_submenu(&ui, &quick_menu);
+    }
+}
+
+fn schedule_context_submenu_hover(window_id: WindowId, encoded_index: i32) {
+    let timer = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+        runtimes
+            .get(&window_id)
+            .map(|runtime| runtime.quick_submenu_timer.clone())
+    });
+    let Some(timer) = timer else {
+        return;
+    };
+    timer.stop();
+    if encoded_index == i32::MIN + 1 {
+        close_context_submenu_for_window(window_id);
+        return;
+    }
+    timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(250),
+        move || {
+            let menu_open = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+                runtimes
+                    .get(&window_id)
+                    .map(|runtime| runtime.ui.get_context_menu_open())
+            });
+            let Some(menu_open) = menu_open else {
+                return;
+            };
+            trace_quick_menu(
+                "quick_menu_hover_timer_fired",
+                format!(
+                    "window={:?} encoded_index={} menu_open={}",
+                    Some(window_id.0),
+                    encoded_index,
+                    menu_open,
+                ),
+            );
+            open_context_submenu_for_window(window_id, encoded_index);
+            let (parent_depth, anchor_y) = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+                let Some(runtime) = runtimes.get(&window_id) else {
+                    return (None, 0.0);
+                };
+                let parent_depth = (encoded_index < 0).then(|| {
+                    runtime
+                        .quick_menu_popup
+                        .session
+                        .branches()
+                        .len()
+                        .saturating_sub(2)
+                });
+                let anchor_y = runtime
+                    .quick_menu
+                    .lock()
+                    .map(|menu| menu.view.submenu_anchor_y)
+                    .unwrap_or(0.0);
+                (parent_depth, anchor_y)
+            });
+            open_quick_submenu_popup(window_id, anchor_y, parent_depth);
+        },
+    );
 }
 
 fn wire_quick_menu_prewarm(
@@ -6891,13 +6990,11 @@ fn wire_quick_menu_prewarm(
     timer
 }
 fn project_filtered_context_menu(ui: &AppWindow, menu: &SharedQuickMenu, query: &str) {
-    let rows = menu
-        .lock()
-        .map(|menu| filtered_context_rows(&menu.all_rows, query))
-        .unwrap_or_default();
-    ui.set_context_active_index(first_enabled_context_index(&rows));
-    ui.set_context_menu_content_height(context_menu_content_height(&rows));
-    ui.set_context_commands(ModelRc::new(VecModel::from(rows)));
+    if let Ok(mut menu) = menu.lock() {
+        let rows = filtered_context_rows(&menu.all_rows, query);
+        menu.view.active_index = first_enabled_context_index(&rows);
+        menu.view.filtered_rows = rows;
+    }
     if let Some(window_id) = window_id_for_ui(ui) {
         update_root_popup_projection(window_id);
     }
@@ -6935,7 +7032,9 @@ fn begin_shell_menu_load(
     background: bool,
 ) {
     let Some((key, target)) = quick_menu_key(state, background) else {
-        ui.set_context_shell_loading(false);
+        if let Ok(mut menu) = menu.lock() {
+            menu.view.shell_loading = false;
+        }
         return;
     };
     let identity = {
@@ -6948,7 +7047,7 @@ fn begin_shell_menu_load(
                 .get(&key)
                 .is_some_and(|snapshot| snapshot.captured_at.elapsed() <= QUICK_MENU_SNAPSHOT_TTL);
             if !identity.ready || snapshot_is_fresh {
-                ui.set_context_shell_loading(!identity.ready);
+                menu.view.shell_loading = !identity.ready;
                 return;
             }
         }
@@ -6974,11 +7073,20 @@ fn begin_shell_menu_load(
         })
         .is_err()
     {
-        if let Ok(mut menu) = menu.lock() {
-            clear_current_shell_menu_failure(&mut menu, identity.session_id, identity.request_id);
-        }
-        ui.set_context_shell_loading(false);
-        project_filtered_context_menu(ui, menu, ui.get_context_search().as_str());
+        let query = menu
+            .lock()
+            .ok()
+            .map(|mut menu| {
+                clear_current_shell_menu_failure(
+                    &mut menu,
+                    identity.session_id,
+                    identity.request_id,
+                );
+                menu.view.shell_loading = false;
+                menu.view.search_query.clone()
+            })
+            .unwrap_or_default();
+        project_filtered_context_menu(ui, menu, query.as_str());
         eprintln!(
             "{{\"event\":\"shell_menu_load_error\",\"session\":{},\"request\":{},\"operation\":\"dispatch\"}}",
             identity.session_id, identity.request_id,
@@ -7025,11 +7133,20 @@ fn begin_shell_menu_load_for(
         })
         .is_err()
     {
-        if let Ok(mut menu) = menu.lock() {
-            clear_current_shell_menu_failure(&mut menu, identity.session_id, identity.request_id);
-        }
-        ui.set_context_shell_loading(false);
-        project_filtered_context_menu(ui, menu, ui.get_context_search().as_str());
+        let query = menu
+            .lock()
+            .ok()
+            .map(|mut menu| {
+                clear_current_shell_menu_failure(
+                    &mut menu,
+                    identity.session_id,
+                    identity.request_id,
+                );
+                menu.view.shell_loading = false;
+                menu.view.search_query.clone()
+            })
+            .unwrap_or_default();
+        project_filtered_context_menu(ui, menu, query.as_str());
     }
 }
 fn built_in_folder_row(language: Language) -> ContextCommandRow {
@@ -7387,16 +7504,14 @@ fn project_context_menu(
             }
             menu.built_in_submenu_rows = built_in_submenus.clone();
             menu.active_submenu_token = None;
+            menu.view.search_query.clear();
+            menu.view.shell_loading = loading;
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
             (loading, cache_hit, session_hit)
         })
         .unwrap_or_default();
-    ui.set_context_search("".into());
-    ui.set_context_shell_loading(loading);
-    ui.set_context_submenu_open(false);
-    ui.set_context_submenu_loading(false);
-    ui.set_context_submenu_commands(ModelRc::new(
-        VecModel::from(Vec::<ContextCommandRow>::new()),
-    ));
+    let _ = loading;
     project_filtered_context_menu(ui, menu, "");
     ui.set_context_menu_open(true);
     if let Some(window_id) = window_id_for_ui(ui) {
@@ -7631,23 +7746,30 @@ fn root_popup_height_for_content(content_height: f32, loading: bool, scale: f32)
         .max(41.0) as i32
 }
 
-fn root_popup_height(ui: &AppWindow, scale: f32) -> i32 {
-    root_popup_height_for_content(
-        ui.get_context_menu_content_height(),
-        ui.get_context_shell_loading(),
-        scale,
-    )
+fn root_popup_height(menu: &SharedQuickMenu, scale: f32) -> i32 {
+    let (content_height, loading) = menu
+        .lock()
+        .map(|menu| {
+            (
+                context_menu_content_height(&menu.view.filtered_rows),
+                menu.view.shell_loading,
+            )
+        })
+        .unwrap_or((0.0, false));
+    root_popup_height_for_content(content_height, loading, scale)
 }
 
-fn submenu_popup_height(ui: &AppWindow, scale: f32) -> i32 {
-    ((8.0
-        + ui.get_context_submenu_content_height()
-        + if ui.get_context_submenu_loading() {
-            20.0
-        } else {
-            0.0
+fn submenu_popup_height(menu: &SharedQuickMenu, scale: f32) -> i32 {
+    let (content_height, loading) = menu
+        .lock()
+        .map(|menu| {
+            (
+                context_menu_content_height(&menu.submenu_rows),
+                menu.view.submenu_loading,
+            )
         })
-        * scale)
+        .unwrap_or((0.0, false));
+    ((8.0 + content_height + if loading { 20.0 } else { 0.0 }) * scale)
         .ceil()
         .max(28.0) as i32
 }
@@ -7671,14 +7793,25 @@ fn update_root_popup_projection(window_id: WindowId) {
         };
         let ui = &runtime.ui;
         let popup = &runtime.quick_menu_popup.root;
-        let rows = (0..ui.get_context_commands().row_count())
-            .filter_map(|index| ui.get_context_commands().row_data(index))
-            .collect::<Vec<_>>();
+        let (rows, content_height, loading, search, active_index) = runtime
+            .quick_menu
+            .lock()
+            .map(|menu| {
+                let height = context_menu_content_height(&menu.view.filtered_rows);
+                (
+                    menu.view.filtered_rows.clone(),
+                    height,
+                    menu.view.shell_loading,
+                    menu.view.search_query.clone(),
+                    menu.view.active_index,
+                )
+            })
+            .unwrap_or_else(|_| (Vec::new(), 0.0, false, String::new(), -1));
         popup.set_rows(ModelRc::new(VecModel::from(popup_rows(&rows))));
-        popup.set_content_height(ui.get_context_menu_content_height());
-        popup.set_loading(ui.get_context_shell_loading());
-        popup.set_search(ui.get_context_search());
-        popup.set_active_index(ui.get_context_active_index());
+        popup.set_content_height(content_height);
+        popup.set_loading(loading);
+        popup.set_search(search.into());
+        popup.set_active_index(active_index);
         popup.set_dark_theme(ui.get_dark_theme());
         popup.set_backdrop_enabled(ui.get_quick_menu_backdrop());
         let texts = ui.global::<UiTexts>().get_values();
@@ -7695,10 +7828,12 @@ fn schedule_root_popup_presentation(window_id: WindowId) {
     let event = WINDOW_RUNTIMES.with_borrow(|runtimes| {
         let runtime = runtimes.get(&window_id)?;
         let popup = &runtime.quick_menu_popup;
-        if !root_popup_presentation_ready(
-            popup.presentation,
-            runtime.ui.get_context_shell_loading(),
-        ) {
+        let shell_loading = runtime
+            .quick_menu
+            .lock()
+            .map(|menu| menu.view.shell_loading)
+            .unwrap_or(false);
+        if !root_popup_presentation_ready(popup.presentation, shell_loading) {
             return None;
         }
         let session = popup.session.identity()?;
@@ -7761,13 +7896,19 @@ fn present_loaded_submenu_popup(
 fn update_open_submenu_projection(window_id: WindowId) {
     let projection = WINDOW_RUNTIMES.with_borrow_mut(|runtimes| {
         let runtime = runtimes.get_mut(&window_id)?;
-        let ui = &runtime.ui;
-        let rows = (0..ui.get_context_submenu_commands().row_count())
-            .filter_map(|index| ui.get_context_submenu_commands().row_data(index))
-            .collect::<Vec<_>>();
-        let content_height = ui.get_context_submenu_content_height();
-        let loading = ui.get_context_submenu_loading();
-        let active_index = ui.get_context_submenu_active_index();
+        let (rows, content_height, loading, active_index) = runtime
+            .quick_menu
+            .lock()
+            .map(|menu| {
+                let height = context_menu_content_height(&menu.submenu_rows);
+                (
+                    menu.submenu_rows.clone(),
+                    height,
+                    menu.view.submenu_loading,
+                    menu.view.submenu_active_index,
+                )
+            })
+            .unwrap_or_else(|_| (Vec::new(), 0.0, false, -1));
         let popup = &mut runtime.quick_menu_popup;
         let depth = popup.session.branches().len().checked_sub(2)?;
         let submenu = popup.branches.get_mut(depth)?;
@@ -7888,7 +8029,7 @@ fn open_quick_menu_popup(window_id: WindowId, client_x: f32, client_y: f32) {
             (tab, app.tab(tab).expect("popup owner tab exists").latest_request())
         }).unwrap_or((TabId(0), RequestId(0)));
         let shell_generation = runtime
-            ._quick_menu
+            .quick_menu
             .lock()
             .ok()
             .and_then(|menu| menu.identity.as_ref().map(|identity| identity.request_id));
@@ -7925,7 +8066,7 @@ fn open_quick_menu_popup(window_id: WindowId, client_x: f32, client_y: f32) {
             anchor,
             crate::quick_menu_popup::PhysicalSize::new(
                 (320.0 * scale).ceil() as i32,
-                root_popup_height(ui, scale),
+                root_popup_height(&runtime.quick_menu, scale),
             ),
             work_area,
         );
@@ -7993,7 +8134,7 @@ fn resize_quick_menu_root_and_reposition_submenus(window_id: WindowId) {
         let scale = popup.root.window().scale_factor();
         let stable_rect = crate::quick_menu_popup::stable_root_size(
             root_rect,
-            root_popup_height(&runtime.ui, scale),
+            root_popup_height(&runtime.quick_menu, scale),
             popup.work_area,
         );
         popup.root_rect = Some(stable_rect);
@@ -8023,7 +8164,7 @@ fn reposition_quick_menu_root_and_submenus(window_id: WindowId) {
             anchor,
             crate::quick_menu_popup::PhysicalSize::new(
                 (320.0 * scale).ceil() as i32,
-                root_popup_height(&runtime.ui, scale),
+                root_popup_height(&runtime.quick_menu, scale),
             ),
             work_area,
         );
@@ -8188,7 +8329,29 @@ fn open_quick_submenu_popup_attempt(
         let runtime = runtimes.get_mut(&window_id)?;
         let popup = &mut runtime.quick_menu_popup;
         let ui = &runtime.ui;
-        if !popup.session.is_open() || !ui.get_context_submenu_open() {
+        let (
+            submenu_open,
+            rows,
+            submenu_content_height,
+            submenu_loading,
+            submenu_active_index,
+            root_active_index,
+        ) = runtime
+            .quick_menu
+            .lock()
+            .map(|menu| {
+                let height = context_menu_content_height(&menu.submenu_rows);
+                (
+                    menu.view.submenu_open,
+                    menu.submenu_rows.clone(),
+                    height,
+                    menu.view.submenu_loading,
+                    menu.view.submenu_active_index,
+                    menu.view.active_index,
+                )
+            })
+            .unwrap_or_else(|_| (false, Vec::new(), 0.0, false, -1, -1));
+        if !popup.session.is_open() || !submenu_open {
             return None;
         }
         if popup.owner_hwnd == 0 || native_window_handle(ui) != popup.owner_hwnd {
@@ -8242,13 +8405,10 @@ fn open_quick_submenu_popup_attempt(
         } else {
             popup.branches[depth - 1].window.window().scale_factor()
         };
-        let rows = (0..ui.get_context_submenu_commands().row_count())
-            .filter_map(|index| ui.get_context_submenu_commands().row_data(index))
-            .collect::<Vec<_>>();
         let effective_anchor_y = if anchor_y > 0.0 {
             anchor_y
         } else {
-            context_row_anchor(&rows, ui.get_context_submenu_active_index(), 12.0)
+            context_row_anchor(&rows, submenu_active_index, 12.0)
         };
         let placement = crate::quick_menu_popup::place_submenu_popup_with_margins(
             crate::quick_menu_popup::PhysicalRect::new(
@@ -8261,7 +8421,7 @@ fn open_quick_submenu_popup_attempt(
             ),
             crate::quick_menu_popup::PhysicalSize::new(
                 (280.0 * scale).ceil() as i32,
-                submenu_popup_height(ui, scale),
+                submenu_popup_height(&runtime.quick_menu, scale),
             ),
             popup.work_area,
             0,
@@ -8291,7 +8451,7 @@ fn open_quick_submenu_popup_attempt(
             });
         }
         let parent_row_index = if depth == 0 {
-            ui.get_context_active_index()
+            root_active_index
         } else {
             popup
                 .branches
@@ -8307,11 +8467,9 @@ fn open_quick_submenu_popup_attempt(
         slot.cloak_event = None;
         slot.window
             .set_rows(ModelRc::new(VecModel::from(popup_rows(&rows))));
-        slot.window
-            .set_content_height(ui.get_context_submenu_content_height());
-        slot.window.set_loading(ui.get_context_submenu_loading());
-        slot.window
-            .set_active_index(ui.get_context_submenu_active_index());
+        slot.window.set_content_height(submenu_content_height);
+        slot.window.set_loading(submenu_loading);
+        slot.window.set_active_index(submenu_active_index);
         slot.window.set_dark_theme(ui.get_dark_theme());
         slot.window
             .set_backdrop_enabled(ui.get_quick_menu_backdrop());
@@ -8344,7 +8502,7 @@ fn open_quick_submenu_popup_attempt(
         ) {
             trace_quick_menu("quick_submenu_backdrop_failed", error.to_string());
         }
-        let loading = ui.get_context_submenu_loading();
+        let loading = submenu_loading;
         if already_visible {
             if slot.presentation == PopupPresentation::Presented {
                 slot.cloak_event = None;
@@ -8415,11 +8573,7 @@ fn open_quick_submenu_popup_attempt(
                 window_id.0, parent_depth, anchor_y,
             ),
         );
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                runtime.ui.invoke_close_context_submenu();
-            }
-        });
+        close_context_submenu_for_window(window_id);
         return;
     };
     trace_quick_menu(
@@ -8490,11 +8644,15 @@ fn activate_submenu_slot_row(window_id: WindowId, depth: usize, index: i32) -> b
         if !can_open {
             return false;
         }
-        if let Some(ui) = window_ui(window_id) {
-            ui.invoke_cancel_context_submenu_hover();
-            ui.set_context_submenu_active_index(index);
-            ui.invoke_open_context_submenu(-index - 1);
-        }
+        cancel_context_submenu_hover(window_id);
+        WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            if let Some(runtime) = runtimes.get(&window_id)
+                && let Ok(mut menu) = runtime.quick_menu.lock()
+            {
+                menu.view.submenu_active_index = index;
+            }
+        });
+        open_context_submenu_for_window(window_id, -index - 1);
     } else {
         let event = WINDOW_RUNTIMES.with_borrow(|runtimes| {
             let popup = &runtimes.get(&window_id)?.quick_menu_popup;
@@ -8512,7 +8670,7 @@ fn activate_submenu_slot_row(window_id: WindowId, depth: usize, index: i32) -> b
         });
         if let Some(ui) = window_ui(window_id) {
             ui.set_context_menu_open(false);
-            ui.invoke_invoke_context_command(row.id);
+            invoke_context_command_for_window(window_id, row.id);
             if !row.shell {
                 ui.invoke_dismiss_context_menu();
             }
@@ -8546,21 +8704,20 @@ fn open_submenu_slot_row(window_id: WindowId, depth: usize, index: i32) -> bool 
     let Some((node_id, parent_anchor_y)) = prepared else {
         return false;
     };
-    let ui = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+    let known = WINDOW_RUNTIMES.with_borrow(|runtimes| {
         let runtime = runtimes.get(&window_id)?;
-        let known = runtime
-            ._quick_menu
-            .lock()
-            .ok()
-            .is_some_and(|menu| menu.submenu_tokens.contains_key(&node_id));
-        known.then(|| runtime.ui.clone_strong())
+        let mut menu = runtime.quick_menu.lock().ok()?;
+        if !menu.submenu_tokens.contains_key(&node_id) {
+            return None;
+        }
+        menu.view.submenu_parent_anchor_y = parent_anchor_y;
+        menu.view.submenu_active_index = index;
+        Some(())
     });
-    let Some(ui) = ui else {
+    if known.is_none() {
         return false;
-    };
-    ui.set_context_submenu_parent_anchor_y(parent_anchor_y);
-    ui.set_context_submenu_active_index(index);
-    ui.invoke_open_context_submenu(-index - 1);
+    }
+    open_context_submenu_for_window(window_id, -index - 1);
     true
 }
 
@@ -8647,11 +8804,7 @@ fn finish_submenu_popup_presentation(
     } else {
         let _ = platform::windows::quick_menu_window::set_cloaked(hwnd, false);
         close_submenu_slot_and_descendants(window_id, depth, event);
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                runtime.ui.invoke_close_context_submenu();
-            }
-        });
+        close_context_submenu_for_window(window_id);
     }
 }
 
@@ -8675,10 +8828,10 @@ fn wire_submenu_popup_callbacks(submenu: &QuickSubmenuWindow, window_id: WindowI
                     index
                 };
                 submenu.set_active_index(slot.active_index);
-                if depth + 2 == runtime.quick_menu_popup.session.branches().len() {
-                    runtime
-                        .ui
-                        .set_context_submenu_active_index(slot.active_index);
+                if depth + 2 == runtime.quick_menu_popup.session.branches().len()
+                    && let Ok(mut menu) = runtime.quick_menu.lock()
+                {
+                    menu.view.submenu_active_index = slot.active_index;
                 }
             }
         });
@@ -8693,9 +8846,7 @@ fn wire_submenu_popup_callbacks(submenu: &QuickSubmenuWindow, window_id: WindowI
         if current_submenu_event(window_id, depth).is_none() {
             return;
         }
-        if let Some(ui) = window_ui(window_id) {
-            ui.invoke_cancel_context_submenu_hover();
-        }
+        cancel_context_submenu_hover(window_id);
         if open_submenu_slot_row(window_id, depth, index) {
             open_quick_submenu_popup(window_id, anchor_y, Some(depth));
         }
@@ -8716,7 +8867,7 @@ fn wire_submenu_popup_callbacks(submenu: &QuickSubmenuWindow, window_id: WindowI
             let timer = WINDOW_RUNTIMES.with_borrow(|runtimes| {
                 runtimes
                     .get(&window_id)
-                    .map(|runtime| runtime._quick_submenu_timer.clone())
+                    .map(|runtime| runtime.quick_submenu_timer.clone())
             });
             if let Some(timer) = timer {
                 timer.stop();
@@ -8743,32 +8894,20 @@ fn wire_submenu_popup_callbacks(submenu: &QuickSubmenuWindow, window_id: WindowI
                 );
             }
         } else {
-            WINDOW_RUNTIMES.with_borrow(|runtimes| {
-                if let Some(runtime) = runtimes.get(&window_id) {
-                    runtime.ui.invoke_cancel_context_submenu_hover();
-                }
-            });
+            cancel_context_submenu_hover(window_id);
         }
     });
     submenu.on_cancel_hover(move || {
         if current_submenu_event(window_id, depth).is_none() {
             return;
         }
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                runtime.ui.invoke_cancel_context_submenu_hover();
-            }
-        });
+        cancel_context_submenu_hover(window_id);
     });
     submenu.on_dismiss(move || {
         let Some(event) = current_submenu_event(window_id, depth) else {
             return;
         };
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                runtime.ui.invoke_close_context_submenu();
-            }
-        });
+        close_context_submenu_for_window(window_id);
         close_submenu_slot_and_descendants(window_id, depth, event);
     });
     submenu.window().on_winit_window_event(move |_, event| {
@@ -8837,34 +8976,66 @@ fn wire_root_popup_callbacks(root: &QuickMenuWindow, window_id: WindowId) {
                 }
             }
         });
-        let ui = WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            runtimes
-                .get(&window_id)
-                .map(|runtime| runtime.ui.clone_strong())
+        let target = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            let runtime = runtimes.get(&window_id)?;
+            Some((runtime.ui.clone_strong(), runtime.quick_menu.clone()))
         });
-        if let Some(ui) = ui {
-            ui.invoke_filter_context_menu(query);
+        if let Some((ui, quick_menu)) = target {
+            callbacks::context_menu::filter_context_menu(&ui, &quick_menu, query.as_str());
         }
     });
     let weak = root.as_weak();
     root.on_move(move |index| {
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                if index == -1 || index == 1 {
-                    runtime.ui.invoke_move_context_selection(index);
-                } else {
-                    runtime.ui.set_context_active_index(index);
-                }
-                if let Some(root) = weak.upgrade() {
-                    root.set_active_index(runtime.ui.get_context_active_index());
-                }
-            }
+        let quick_menu = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            runtimes
+                .get(&window_id)
+                .map(|runtime| runtime.quick_menu.clone())
         });
+        let Some(quick_menu) = quick_menu else {
+            return;
+        };
+        let active_index = if index == -1 || index == 1 {
+            callbacks::context_menu::move_context_selection(&quick_menu, index)
+        } else {
+            if let Ok(mut menu) = quick_menu.lock() {
+                menu.view.active_index = index;
+            }
+            index
+        };
+        if let Some(root) = weak.upgrade() {
+            root.set_active_index(active_index);
+        }
     });
     root.on_activate(move |index| {
-        if let Some(ui) = window_ui(window_id) {
-            ui.set_context_active_index(index);
-            ui.invoke_activate_context_selection();
+        let target = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            let runtime = runtimes.get(&window_id)?;
+            Some((runtime.ui.clone_strong(), runtime.quick_menu.clone()))
+        });
+        if let Some((ui, quick_menu)) = target {
+            let row = quick_menu.lock().ok().and_then(|mut menu| {
+                menu.view.active_index = index;
+                (index >= 0)
+                    .then(|| menu.view.filtered_rows.get(index as usize).cloned())
+                    .flatten()
+            });
+            if let Some(row) = row
+                && row.enabled
+                && !row.separator
+            {
+                if row.submenu {
+                    cancel_context_submenu_hover(window_id);
+                    if let Ok(mut menu) = quick_menu.lock() {
+                        menu.view.submenu_anchor_y = 0.0;
+                    }
+                    open_context_submenu_for_window(window_id, index);
+                } else {
+                    ui.set_context_menu_open(false);
+                    invoke_context_command_for_window(window_id, row.id);
+                    if !row.shell {
+                        ui.invoke_dismiss_context_menu();
+                    }
+                }
+            }
         }
         let menu_closed = WINDOW_RUNTIMES.with_borrow(|runtimes| {
             runtimes
@@ -8876,44 +9047,47 @@ fn wire_root_popup_callbacks(root: &QuickMenuWindow, window_id: WindowId) {
         }
     });
     root.on_open_submenu(move |index, anchor_y| {
-        if let Some(ui) = window_ui(window_id) {
-            ui.invoke_cancel_context_submenu_hover();
-            ui.set_context_active_index(index);
-            ui.invoke_open_context_submenu(index);
-        }
+        cancel_context_submenu_hover(window_id);
+        WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            if let Some(runtime) = runtimes.get(&window_id)
+                && let Ok(mut menu) = runtime.quick_menu.lock()
+            {
+                menu.view.active_index = index;
+            }
+        });
+        open_context_submenu_for_window(window_id, index);
         open_quick_submenu_popup(window_id, anchor_y, None);
     });
     root.on_hover(move |index, anchor_y| {
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                let row = (index >= 0)
-                    .then(|| runtime.ui.get_context_commands().row_data(index as usize))
-                    .flatten();
-                trace_quick_menu(
-                    "quick_menu_root_hover",
-                    format!(
-                        "window={} index={} anchor_y={} label={:?} submenu={} node={} enabled={}",
-                        window_id.0,
-                        index,
-                        anchor_y,
-                        row.as_ref().map(|row| row.label.as_str()),
-                        row.as_ref().is_some_and(|row| row.submenu),
-                        row.as_ref().map_or(0, |row| row.node_id),
-                        row.as_ref().is_some_and(|row| row.enabled),
-                    ),
-                );
-                runtime.ui.set_context_active_index(index.max(0));
-                runtime.ui.set_context_submenu_anchor_y(anchor_y);
-                runtime.ui.invoke_hover_context_submenu(index);
-            }
+        let row = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            let runtime = runtimes.get(&window_id)?;
+            let mut menu = runtime.quick_menu.lock().ok()?;
+            let row = (index >= 0)
+                .then(|| menu.view.filtered_rows.get(index as usize).cloned())
+                .flatten();
+            menu.view.active_index = index.max(0);
+            menu.view.submenu_anchor_y = anchor_y;
+            Some(row)
         });
+        if let Some(row) = row {
+            trace_quick_menu(
+                "quick_menu_root_hover",
+                format!(
+                    "window={} index={} anchor_y={} label={:?} submenu={} node={} enabled={}",
+                    window_id.0,
+                    index,
+                    anchor_y,
+                    row.as_ref().map(|row| row.label.as_str()),
+                    row.as_ref().is_some_and(|row| row.submenu),
+                    row.as_ref().map_or(0, |row| row.node_id),
+                    row.as_ref().is_some_and(|row| row.enabled),
+                ),
+            );
+            schedule_context_submenu_hover(window_id, index);
+        }
     });
     root.on_cancel_hover(move || {
-        WINDOW_RUNTIMES.with_borrow(|runtimes| {
-            if let Some(runtime) = runtimes.get(&window_id) {
-                runtime.ui.invoke_cancel_context_submenu_hover();
-            }
-        });
+        cancel_context_submenu_hover(window_id);
     });
     root.on_dismiss(move || dismiss_quick_menu_session(window_id, true));
     root.window().on_close_requested(move || {
@@ -8966,11 +9140,13 @@ fn finish_root_popup_presentation(
     let hwnd = WINDOW_RUNTIMES.with_borrow(|runtimes| {
         let runtime = runtimes.get(&window_id)?;
         let popup = &runtime.quick_menu_popup;
+        let shell_loading = runtime
+            .quick_menu
+            .lock()
+            .map(|menu| menu.view.shell_loading)
+            .unwrap_or(false);
         (popup.cloak_generation == Some(event.session.generation)
-            && root_popup_presentation_ready(
-                popup.presentation,
-                runtime.ui.get_context_shell_loading(),
-            )
+            && root_popup_presentation_ready(popup.presentation, shell_loading)
             && popup.session.matches_event(event))
         .then(|| component_window_handle(&popup.root))
     });
@@ -9618,12 +9794,11 @@ fn projected_rectangle_hits(ui: &AppWindow, rect: SelectionRect) -> Option<HashS
     }
     let rows = directory_rows(ui)?;
     let (left, right) = if projected_view_mode(ui) == ViewMode::Details {
-        FileHitGeometry {
-            viewport_x: ui.get_file_viewport_x(),
-            viewport_width: ui.get_file_viewport_width(),
-            columns_width: ui.get_details_hit_width(),
-            ..FileHitGeometry::default()
-        }
+        FileHitGeometry::details(
+            ui.get_file_viewport_x(),
+            ui.get_file_viewport_width(),
+            ui.get_details_hit_width(),
+        )
         .details_range()
     } else {
         (16.0, (ui.get_file_viewport_width() - 16.0).max(16.0))
@@ -9689,13 +9864,8 @@ fn rectangle_selection_hits(
     let mut hits = HashSet::new();
     if !geometry.grid {
         let (item_left, item_right) = if view_mode == ViewMode::Details {
-            FileHitGeometry {
-                viewport_x: details_viewport_x,
-                viewport_width,
-                columns_width: details_columns_width,
-                ..FileHitGeometry::default()
-            }
-            .details_range()
+            FileHitGeometry::details(details_viewport_x, viewport_width, details_columns_width)
+                .details_range()
         } else {
             (16.0, (viewport_width - 16.0).max(16.0))
         };
@@ -9816,13 +9986,8 @@ fn rectangle_selection_hits_for_app(
         }
     } else {
         let (left, right) = if view_mode == ViewMode::Details {
-            FileHitGeometry {
-                viewport_x: details_viewport_x,
-                viewport_width,
-                columns_width: details_columns_width,
-                ..FileHitGeometry::default()
-            }
-            .details_range()
+            FileHitGeometry::details(details_viewport_x, viewport_width, details_columns_width)
+                .details_range()
         } else {
             (16.0, (viewport_width - 16.0).max(16.0))
         };
@@ -11870,12 +12035,11 @@ fn drop_target_snapshot(
     let view_mode = projected_view_mode(ui);
     let row_height = file_row_height(view_mode) * scale;
     let (target_left, target_right) = if view_mode == ViewMode::Details {
-        let geometry = FileHitGeometry {
-            viewport_x: ui.get_file_viewport_x(),
-            viewport_width: ui.get_file_viewport_width(),
-            columns_width: ui.get_details_hit_width(),
-            ..FileHitGeometry::default()
-        };
+        let geometry = FileHitGeometry::details(
+            ui.get_file_viewport_x(),
+            ui.get_file_viewport_width(),
+            ui.get_details_hit_width(),
+        );
         let (target_left, target_right) = geometry.details_range();
         (
             left + list_left + (target_left * scale).round() as i32,
@@ -13859,12 +14023,12 @@ fn quick_menu_for_session(
     WINDOW_RUNTIMES.with_borrow(|runtimes| {
         let window_id = WindowId((session_id >> 32) as u32);
         let runtime = runtimes.get(&window_id)?;
-        let matches = runtime._quick_menu.lock().ok().is_some_and(|menu| {
+        let matches = runtime.quick_menu.lock().ok().is_some_and(|menu| {
             menu.identity.as_ref().is_some_and(|identity| {
                 identity.session_id == session_id && identity.request_id == request_id
             })
         });
-        matches.then(|| (runtime._quick_menu.clone(), runtime.ui.clone_strong()))
+        matches.then(|| (runtime.quick_menu.clone(), runtime.ui.clone_strong()))
     })
 }
 
@@ -13954,26 +14118,34 @@ fn start_shell_menu_event_pump(
                             apply_loaded_shell_menu(&mut menu, session_id, request_id, items);
                         }
                         if ui.get_context_menu_open() {
-                            ui.set_context_shell_loading(false);
-                            project_filtered_context_menu(
-                                &ui,
-                                &menu_state,
-                                ui.get_context_search().as_str(),
-                            );
-                            let create_open = menu_state
+                            let query = menu_state
                                 .lock()
                                 .ok()
-                                .is_some_and(|menu| menu.create_submenu_open);
-                            if create_open
-                                && let Some(index) = (0..ui.get_context_commands().row_count())
-                                    .find(|index| {
-                                        ui.get_context_commands()
-                                            .row_data(*index)
-                                            .is_some_and(|row| row.node_id == NODE_CREATE)
-                                    })
-                            {
-                                ui.set_context_submenu_open(false);
-                                ui.invoke_open_context_submenu(index as i32);
+                                .map(|mut menu| {
+                                    menu.view.shell_loading = false;
+                                    menu.view.search_query.clone()
+                                })
+                                .unwrap_or_default();
+                            project_filtered_context_menu(&ui, &menu_state, query.as_str());
+                            let create_index = menu_state.lock().ok().and_then(|mut menu| {
+                                if !menu.create_submenu_open {
+                                    return None;
+                                }
+                                let index = menu
+                                    .view
+                                    .filtered_rows
+                                    .iter()
+                                    .position(|row| row.node_id == NODE_CREATE)?;
+                                menu.view.submenu_open = false;
+                                Some(index)
+                            });
+                            if let Some(index) = create_index {
+                                callbacks::context_menu::open_context_submenu(
+                                    &ui,
+                                    &menu_state,
+                                    &worker,
+                                    index as i32,
+                                );
                             }
                         }
                         eprintln!(
@@ -14022,8 +14194,8 @@ fn start_shell_menu_event_pump(
                                 menu.loaded_submenu_rows.insert(token, rows.clone());
                             }
                             menu.submenu_rows = rows;
+                            menu.view.submenu_loading = false;
                         }
-                        ui.set_context_submenu_loading(false);
                         project_context_submenu(&ui, &menu_state);
                         eprintln!(
                             "{{\"event\":\"shell_submenu_loaded\",\"session\":{session_id},\"request\":{request_id},\"elapsed_ms\":{elapsed_ms}}}"
@@ -14048,26 +14220,15 @@ fn start_shell_menu_event_pump(
                             })
                         });
                         if accepted {
-                            ui.set_context_submenu_loading(false);
-                            let create = menu_state
-                                .lock()
-                                .ok()
-                                .is_some_and(|menu| menu.create_submenu_token == Some(token));
+                            let create = menu_state.lock().ok().is_some_and(|mut menu| {
+                                menu.view.submenu_loading = false;
+                                menu.create_submenu_token == Some(token)
+                            });
                             if create {
-                                let language = menu_state
-                                    .lock()
-                                    .ok()
-                                    .and_then(|menu| menu.language)
-                                    .unwrap_or(Language::English);
-                                let rows = vec![built_in_folder_row(language)];
                                 if let Ok(mut menu) = menu_state.lock() {
-                                    menu.submenu_rows = rows.clone();
+                                    let language = menu.language.unwrap_or(Language::English);
+                                    menu.submenu_rows = vec![built_in_folder_row(language)];
                                 }
-                                ui.set_context_submenu_active_index(0);
-                                ui.set_context_submenu_content_height(context_menu_content_height(
-                                    &rows,
-                                ));
-                                ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
                                 project_context_submenu(&ui, &menu_state);
                             }
                             if let Ok(mut app) = state.lock() {
@@ -14229,38 +14390,28 @@ fn start_shell_menu_event_pump(
                             })
                         });
                         if current {
-                            ui.set_context_shell_loading(false);
-                            let create_open = menu_state
+                            let (create_open, query) = menu_state
                                 .lock()
                                 .ok()
-                                .is_some_and(|menu| menu.create_submenu_open);
-                            if let Ok(mut menu) = menu_state.lock() {
-                                clear_current_shell_menu_failure(&mut menu, session_id, request_id);
-                            }
+                                .map(|mut menu| {
+                                    menu.view.shell_loading = false;
+                                    let create_open = menu.create_submenu_open;
+                                    clear_current_shell_menu_failure(
+                                        &mut menu, session_id, request_id,
+                                    );
+                                    if create_open {
+                                        let language = menu.language.unwrap_or(Language::English);
+                                        menu.submenu_rows = vec![built_in_folder_row(language)];
+                                        menu.view.submenu_loading = false;
+                                    }
+                                    (create_open, menu.view.search_query.clone())
+                                })
+                                .unwrap_or_default();
                             if create_open {
-                                let language = menu_state
-                                    .lock()
-                                    .ok()
-                                    .and_then(|menu| menu.language)
-                                    .unwrap_or(Language::English);
-                                let rows = vec![built_in_folder_row(language)];
-                                if let Ok(mut menu) = menu_state.lock() {
-                                    menu.submenu_rows = rows.clone();
-                                }
-                                ui.set_context_submenu_loading(false);
-                                ui.set_context_submenu_active_index(0);
-                                ui.set_context_submenu_content_height(context_menu_content_height(
-                                    &rows,
-                                ));
-                                ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
                                 project_context_submenu(&ui, &menu_state);
                             }
                             if ui.get_context_menu_open() {
-                                project_filtered_context_menu(
-                                    &ui,
-                                    &menu_state,
-                                    ui.get_context_search().as_str(),
-                                );
+                                project_filtered_context_menu(&ui, &menu_state, query.as_str());
                             }
                             if let Ok(mut app) = state.lock() {
                                 app.operation_errors.push(format!(

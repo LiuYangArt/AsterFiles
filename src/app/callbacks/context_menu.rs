@@ -104,30 +104,32 @@ pub(super) fn wire_open(
                 target: resolved.target.clone(),
             },
         };
+        let remote_location = matches!(resolved.destination, SidebarDestination::WebDav(_));
         if let Ok(mut menu) = quick_menu_for_sidebar.lock() {
             menu.identity = None;
             menu.active_sidebar_target = Some(resolved.clone());
             menu.active_network_location = resolved.network_location_id;
             menu.active_quick_access_path = resolved.quick_access_path.clone();
             menu.built_in_rows = rows.clone();
-            menu.all_rows = compose_quick_menu_rows(
-                &rows,
-                &(0..QUICK_MENU_PLACEHOLDER_ROWS)
-                    .map(|_| quick_menu_placeholder())
-                    .collect::<Vec<_>>(),
-            );
+            menu.all_rows = if remote_location {
+                rows.clone()
+            } else {
+                compose_quick_menu_rows(
+                    &rows,
+                    &(0..QUICK_MENU_PLACEHOLDER_ROWS)
+                        .map(|_| quick_menu_placeholder())
+                        .collect::<Vec<_>>(),
+                )
+            };
             menu.submenu_rows.clear();
             menu.submenu_history.clear();
+            menu.view.search_query.clear();
+            menu.view.shell_loading = !remote_location;
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
         }
         ui.set_context_menu_anchor_x(x);
         ui.set_context_menu_anchor_y(y);
-        ui.set_context_search("".into());
-        let remote_location = matches!(resolved.destination, SidebarDestination::WebDav(_));
-        if remote_location && let Ok(mut menu) = quick_menu_for_sidebar.lock() {
-            menu.all_rows = rows.clone();
-        }
-        ui.set_context_shell_loading(!remote_location);
-        ui.set_context_submenu_open(false);
         project_filtered_context_menu(&ui, &quick_menu_for_sidebar, "");
         ui.set_context_menu_open(true);
         if let Some(window_id) = window_id_for_ui(&ui) {
@@ -192,12 +194,13 @@ pub(super) fn wire_open(
             menu.all_rows = rows;
             menu.submenu_rows.clear();
             menu.submenu_history.clear();
+            menu.view.search_query.clear();
+            menu.view.shell_loading = false;
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
         }
         ui.set_context_menu_anchor_x(x);
         ui.set_context_menu_anchor_y(y);
-        ui.set_context_search("".into());
-        ui.set_context_shell_loading(false);
-        ui.set_context_submenu_open(false);
         project_filtered_context_menu(&ui, &quick_menu_for_sidebar_background, "");
         ui.set_context_menu_open(true);
         if let Some(window_id) = window_id_for_ui(&ui) {
@@ -279,12 +282,13 @@ pub(super) fn wire_open(
             menu.built_in_submenu_rows = submenu_rows;
             menu.submenu_rows.clear();
             menu.submenu_history.clear();
+            menu.view.search_query.clear();
+            menu.view.shell_loading = false;
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
         }
         ui.set_context_menu_anchor_x(x);
         ui.set_context_menu_anchor_y(y);
-        ui.set_context_search("".into());
-        ui.set_context_shell_loading(false);
-        ui.set_context_submenu_open(false);
         project_filtered_context_menu(&ui, &quick_menu_for_column, "");
         ui.set_context_menu_open(true);
         if let Some(window_id) = window_id_for_ui(&ui) {
@@ -336,76 +340,6 @@ pub(super) fn wire_open(
             }
         }
     });
-
-    let weak = ui.as_weak();
-    let state_for_reopen_menu = state.clone();
-    let anchor_for_reopen = context_anchor.clone();
-    let quick_menu_for_reopen = quick_menu.clone();
-    let shell_menu_for_reopen = shell_menu_worker.clone();
-    ui.on_reopen_context_menu(move |x, y| {
-        let ui = weak.upgrade();
-        let (entry_id, background) = context_target_at(
-            &state_for_reopen_menu,
-            x,
-            y,
-            ui.as_ref()
-                .map_or_else(FileHitGeometry::default, |ui| FileHitGeometry {
-                    list_left: ui.get_file_list_left(),
-                    list_top: ui.get_file_list_top(),
-                    viewport_x: ui.get_file_viewport_x(),
-                    viewport_y: ui.get_file_viewport_y(),
-                    viewport_width: ui.get_file_viewport_width(),
-                    columns_width: ui.get_details_hit_width(),
-                }),
-            ui.as_ref().map_or(0.0, |ui| ui.get_search_scroll_y()),
-            ui.as_ref()
-                .map_or(1, |ui| ui.get_grid_column_count().max(1) as usize),
-        );
-        *anchor_for_reopen.lock().expect("context anchor mutex") =
-            (background, x.round() as i32, y.round() as i32);
-        if let Ok(mut app) = state_for_reopen_menu.lock() {
-            let tab_id = app.active_window_state().active_tab;
-            if let Some(tab) = app.active_window_state_mut().tabs.get_mut(&tab_id) {
-                if let Some(id) = entry_id {
-                    if !tab.selected.contains(&id) {
-                        tab.select_entry(id, false, false);
-                    }
-                } else {
-                    tab.clear_selection();
-                }
-            }
-        }
-        let remote = state_for_reopen_menu
-            .lock()
-            .ok()
-            .is_some_and(|app| webdav_ui::location_is_remote(&app));
-        if let Some(ui) = weak.upgrade() {
-            ui.set_context_menu_anchor_x(x);
-            ui.set_context_menu_anchor_y(y);
-            if remote {
-                project_webdav_context_menu(
-                    &ui,
-                    &state_for_reopen_menu,
-                    &quick_menu_for_reopen,
-                    background,
-                );
-            } else {
-                project_context_menu(
-                    &ui,
-                    &state_for_reopen_menu,
-                    &quick_menu_for_reopen,
-                    background,
-                );
-                begin_shell_menu_load(
-                    &ui,
-                    &state_for_reopen_menu,
-                    &quick_menu_for_reopen,
-                    &shell_menu_for_reopen,
-                    background,
-                );
-            }
-        }
-    });
 }
 
 fn project_webdav_context_menu(
@@ -450,11 +384,11 @@ fn project_webdav_context_menu(
         menu.built_in_submenu_rows.clear();
         menu.submenu_rows.clear();
         menu.submenu_history.clear();
+        menu.view.search_query.clear();
+        menu.view.shell_loading = false;
+        menu.view.submenu_open = false;
+        menu.view.submenu_loading = false;
     }
-    ui.set_context_search("".into());
-    ui.set_context_shell_loading(false);
-    ui.set_context_submenu_open(false);
-    ui.set_context_submenu_loading(false);
     project_filtered_context_menu(ui, quick_menu, "");
     ui.set_context_menu_open(true);
     if let Some(window_id) = window_id_for_ui(ui) {
@@ -467,349 +401,263 @@ fn project_webdav_context_menu(
     }
 }
 
+pub(in crate::app) fn filter_context_menu(
+    ui: &AppWindow,
+    quick_menu: &SharedQuickMenu,
+    query: &str,
+) {
+    if let Some(window_id) = window_id_for_ui(ui) {
+        cancel_context_submenu_hover(window_id);
+    }
+    if let Ok(mut menu) = quick_menu.lock() {
+        menu.view.search_query = query.to_owned();
+        menu.submenu_rows.clear();
+        menu.submenu_history.clear();
+        menu.active_submenu_token = None;
+        menu.create_submenu_open = false;
+        menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
+        menu.view.submenu_open = false;
+        menu.view.submenu_loading = false;
+    }
+    project_filtered_context_menu(ui, quick_menu, query);
+}
+
+pub(in crate::app) fn move_context_selection(quick_menu: &SharedQuickMenu, direction: i32) -> i32 {
+    let Ok(mut menu) = quick_menu.lock() else {
+        return -1;
+    };
+    let next =
+        next_enabled_context_index(&menu.view.filtered_rows, menu.view.active_index, direction);
+    menu.view.active_index = next;
+    next
+}
+
+pub(in crate::app) fn open_context_submenu(
+    ui: &AppWindow,
+    quick_menu: &SharedQuickMenu,
+    shell_menu_worker: &platform::windows::context_menu::ShellMenuWorker,
+    encoded_index: i32,
+) {
+    let (row, index) = {
+        let Ok(menu) = quick_menu.lock() else {
+            return;
+        };
+        let (rows, index) = if encoded_index < 0 {
+            (&menu.submenu_rows, (-encoded_index - 1) as usize)
+        } else {
+            (&menu.view.filtered_rows, encoded_index as usize)
+        };
+        (rows.get(index).cloned(), index)
+    };
+    let Some(row) = row else {
+        trace_quick_menu(
+            "quick_menu_submenu_open_rejected",
+            format!("encoded_index={} reason=row_missing", encoded_index),
+        );
+        return;
+    };
+    trace_quick_menu(
+        "quick_menu_submenu_open_requested",
+        format!(
+            "encoded_index={} label={:?} node={} enabled={} submenu={}",
+            encoded_index,
+            row.label.as_str(),
+            row.node_id,
+            row.enabled,
+            row.submenu,
+        ),
+    );
+    if !row.enabled || !row.submenu || row.node_id <= 0 {
+        trace_quick_menu(
+            "quick_menu_submenu_open_rejected",
+            format!(
+                "encoded_index={} node={} reason=invalid_row",
+                encoded_index, row.node_id,
+            ),
+        );
+        return;
+    }
+    if encoded_index >= 0
+        && let Ok(mut menu) = quick_menu.lock()
+    {
+        menu.view.active_index = index as i32;
+    }
+    if row.node_id != NODE_CREATE
+        && let Ok(mut menu) = quick_menu.lock()
+    {
+        menu.create_submenu_open = false;
+    }
+    if row.node_id == NODE_CREATE {
+        let token_ready = quick_menu.lock().ok().is_some_and(|mut menu| {
+            menu.create_submenu_open = true;
+            menu.create_submenu_token.is_some()
+        });
+        if !token_ready {
+            if let Ok(mut menu) = quick_menu.lock() {
+                let language = menu.language.unwrap_or(Language::English);
+                menu.submenu_rows = vec![built_in_folder_row(language)];
+                menu.view.submenu_open = true;
+                menu.view.submenu_loading = menu.view.shell_loading;
+                menu.view.submenu_active_index = 0;
+            }
+            return;
+        }
+    }
+    let built_in = quick_menu.lock().ok().and_then(|mut menu| {
+        let rows = menu.built_in_submenu_rows.get(&row.node_id)?.clone();
+        menu.submenu_history.clear();
+        menu.view.submenu_open = true;
+        menu.view.submenu_loading = false;
+        menu.view.submenu_active_index = first_enabled_context_index(&rows);
+        menu.submenu_rows = rows;
+        Some(())
+    });
+    if built_in.is_some() {
+        return;
+    }
+    let mut submenu_is_open = false;
+    let request = quick_menu.lock().ok().and_then(|mut menu| {
+        submenu_is_open = menu.view.submenu_open;
+        let identity = menu.identity.clone()?;
+        let token = *menu.submenu_tokens.get(&row.node_id)?;
+        if submenu_request_is_duplicate(submenu_is_open, menu.active_submenu_token, token) {
+            return None;
+        }
+        if encoded_index < 0 {
+            if let Some(token) = menu.active_submenu_token {
+                let rows = menu.submenu_rows.clone();
+                menu.submenu_history.push((token, rows));
+            }
+        } else {
+            menu.submenu_history.clear();
+        }
+        menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
+        menu.active_submenu_token = Some(token);
+        let preloaded = cached_submenu_rows(&menu, token);
+        menu.submenu_rows.clear();
+        Some((identity, menu.active_submenu_request, token, preloaded))
+    });
+    let Some((identity, submenu_request_id, token, preloaded)) = request else {
+        trace_quick_menu(
+            "quick_menu_submenu_request_skipped",
+            format!(
+                "encoded_index={} node={} submenu_open={} reason=missing_identity_token_or_duplicate",
+                encoded_index, row.node_id, submenu_is_open,
+            ),
+        );
+        return;
+    };
+    trace_quick_menu(
+        "quick_menu_submenu_request_started",
+        format!(
+            "session={} request={} submenu_request={} token={} encoded_index={} cached={}",
+            identity.session_id,
+            identity.request_id,
+            submenu_request_id,
+            token,
+            encoded_index,
+            preloaded.is_some(),
+        ),
+    );
+    if let Ok(mut menu) = quick_menu.lock() {
+        menu.view.submenu_open = true;
+        if encoded_index < 0 {
+            menu.view.submenu_parent_anchor_y = menu.view.submenu_anchor_y;
+            menu.view.submenu_anchor_y = 0.0;
+        }
+    }
+    if let Some(rows) = preloaded {
+        eprintln!(
+            "{{\"event\":\"shell_submenu_cache_hit\",\"session\":{},\"request\":{},\"submenu_request\":{},\"token\":{},\"item_count\":{}}}",
+            identity.session_id,
+            identity.request_id,
+            submenu_request_id,
+            token,
+            rows.len(),
+        );
+        if let Ok(mut menu) = quick_menu.lock() {
+            menu.submenu_rows = filtered_context_rows(&rows, "");
+            menu.view.submenu_loading = false;
+        }
+        project_context_submenu(ui, quick_menu);
+        return;
+    }
+    eprintln!(
+        "{{\"event\":\"shell_submenu_cache_miss\",\"session\":{},\"request\":{},\"submenu_request\":{},\"token\":{}}}",
+        identity.session_id, identity.request_id, submenu_request_id, token,
+    );
+    if let Ok(mut menu) = quick_menu.lock() {
+        menu.view.submenu_loading = true;
+        if row.node_id == NODE_CREATE {
+            let language = menu.language.unwrap_or(Language::English);
+            menu.submenu_rows = vec![quick_menu_row(
+                1,
+                0,
+                Texts::new(language).folder(),
+                true,
+                false,
+                false,
+            )];
+            menu.view.submenu_active_index = 0;
+        } else {
+            menu.submenu_rows.clear();
+        }
+    }
+    let _ = shell_menu_worker.send(
+        platform::windows::context_menu::ShellMenuCommand::LoadSubmenu {
+            session_id: identity.session_id,
+            request_id: identity.request_id,
+            submenu_request_id,
+            token,
+        },
+    );
+}
+
+pub(in crate::app) fn close_context_submenu(ui: &AppWindow, quick_menu: &SharedQuickMenu) {
+    let restored = quick_menu.lock().ok().map(|mut menu| {
+        menu.view.submenu_loading = false;
+        menu.create_submenu_open = false;
+        if let Some((token, rows)) = menu.submenu_history.pop() {
+            menu.active_submenu_token = Some(token);
+            menu.view.submenu_anchor_y = menu.view.submenu_parent_anchor_y;
+            menu.view.submenu_active_index = first_enabled_context_index(&rows);
+            menu.submenu_rows = rows;
+            true
+        } else {
+            menu.view.submenu_open = false;
+            false
+        }
+    });
+    if restored == Some(true)
+        && let Some(window_id) = window_id_for_ui(ui)
+    {
+        let depth = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+            runtimes.get(&window_id).and_then(|runtime| {
+                runtime
+                    .quick_menu_popup
+                    .session
+                    .branches()
+                    .len()
+                    .checked_sub(2)
+            })
+        });
+        if let Some(depth) = depth {
+            WINDOW_RUNTIMES.with_borrow_mut(|runtimes| {
+                if let Some(runtime) = runtimes.get_mut(&window_id) {
+                    hide_quick_submenu_slots_from(&mut runtime.quick_menu_popup, depth);
+                }
+            });
+        }
+    }
+}
+
 pub(super) fn wire_interaction(
     ui: &AppWindow,
     workers: &WorkerSenders,
     quick_menu: &SharedQuickMenu,
 ) {
-    let shell_menu_worker = workers.shell_menu.clone();
-    let weak = ui.as_weak();
-    let quick_menu_for_filter = quick_menu.clone();
-    ui.on_filter_context_menu(move |query| {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_context_search(query.clone());
-            ui.invoke_cancel_context_submenu_hover();
-            if let Ok(mut menu) = quick_menu_for_filter.lock() {
-                menu.submenu_rows.clear();
-                menu.submenu_history.clear();
-                menu.active_submenu_token = None;
-                menu.create_submenu_open = false;
-                menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
-            }
-            ui.set_context_submenu_open(false);
-            ui.set_context_submenu_loading(false);
-            ui.set_context_submenu_content_height(0.0);
-            project_filtered_context_menu(&ui, &quick_menu_for_filter, query.as_str());
-        }
-    });
-
-    let weak = ui.as_weak();
-    ui.on_move_context_selection(move |direction| {
-        let Some(ui) = weak.upgrade() else { return };
-        let model = ui.get_context_commands();
-        let rows = (0..model.row_count())
-            .filter_map(|index| model.row_data(index))
-            .collect::<Vec<_>>();
-        ui.set_context_active_index(next_enabled_context_index(
-            &rows,
-            ui.get_context_active_index(),
-            direction,
-        ));
-    });
-
-    let weak = ui.as_weak();
-    ui.on_move_context_submenu_selection(move |direction| {
-        let Some(ui) = weak.upgrade() else { return };
-        let model = ui.get_context_submenu_commands();
-        let rows = (0..model.row_count())
-            .filter_map(|index| model.row_data(index))
-            .collect::<Vec<_>>();
-        ui.set_context_submenu_active_index(next_enabled_context_index(
-            &rows,
-            ui.get_context_submenu_active_index(),
-            direction,
-        ));
-    });
-
-    let weak = ui.as_weak();
-    ui.on_activate_context_selection(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let index = ui.get_context_active_index();
-        if index >= 0
-            && let Some(row) = ui.get_context_commands().row_data(index as usize)
-            && row.enabled
-            && !row.separator
-        {
-            if row.submenu {
-                ui.invoke_cancel_context_submenu_hover();
-                ui.set_context_submenu_anchor_y(0.0);
-                ui.invoke_open_context_submenu(index);
-            } else {
-                ui.set_context_menu_open(false);
-                ui.invoke_invoke_context_command(row.id);
-                if !row.shell {
-                    ui.invoke_dismiss_context_menu();
-                }
-            }
-        }
-    });
-
-    let weak = ui.as_weak();
-    let quick_menu_for_submenu = quick_menu.clone();
-    let shell_menu_for_submenu = shell_menu_worker.clone();
-    ui.on_open_context_submenu(move |encoded_index| {
-        let Some(ui) = weak.upgrade() else { return };
-        let (model, index) = if encoded_index < 0 {
-            (
-                ui.get_context_submenu_commands(),
-                (-encoded_index - 1) as usize,
-            )
-        } else {
-            (ui.get_context_commands(), encoded_index as usize)
-        };
-        let Some(row) = model.row_data(index) else {
-            trace_quick_menu(
-                "quick_menu_submenu_open_rejected",
-                format!("encoded_index={} reason=row_missing", encoded_index),
-            );
-            return;
-        };
-        trace_quick_menu(
-            "quick_menu_submenu_open_requested",
-            format!(
-                "encoded_index={} label={:?} node={} enabled={} submenu={}",
-                encoded_index,
-                row.label.as_str(),
-                row.node_id,
-                row.enabled,
-                row.submenu,
-            ),
-        );
-        if !row.enabled || !row.submenu || row.node_id <= 0 {
-            trace_quick_menu(
-                "quick_menu_submenu_open_rejected",
-                format!(
-                    "encoded_index={} node={} reason=invalid_row",
-                    encoded_index, row.node_id,
-                ),
-            );
-            return;
-        }
-        if encoded_index >= 0 { ui.set_context_active_index(index as i32); }
-        if row.node_id != NODE_CREATE
-            && let Ok(mut menu) = quick_menu_for_submenu.lock()
-        {
-            menu.create_submenu_open = false;
-        }
-        if row.node_id == NODE_CREATE {
-            let token_ready = quick_menu_for_submenu.lock().ok().is_some_and(|mut menu| {
-                menu.create_submenu_open = true;
-                menu.create_submenu_token.is_some()
-            });
-            if !token_ready {
-                let language = quick_menu_for_submenu
-                    .lock()
-                    .ok()
-                    .and_then(|menu| menu.language)
-                    .unwrap_or(Language::English);
-                let rows = vec![built_in_folder_row(language)];
-                if let Ok(mut menu) = quick_menu_for_submenu.lock() {
-                    menu.submenu_rows = rows.clone();
-                }
-                ui.set_context_submenu_open(true);
-                ui.set_context_submenu_loading(ui.get_context_shell_loading());
-                ui.set_context_submenu_active_index(0);
-                ui.set_context_submenu_content_height(context_menu_content_height(&rows));
-                ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
-                return;
-            }
-        }
-        let built_in = quick_menu_for_submenu.lock().ok().and_then(|mut menu| {
-            let rows = menu.built_in_submenu_rows.get(&row.node_id)?.clone();
-            menu.submenu_history.clear();
-            menu.submenu_rows = rows.clone();
-            Some(rows)
-        });
-        if let Some(rows) = built_in {
-            ui.set_context_submenu_open(true);
-            ui.set_context_submenu_loading(false);
-            ui.set_context_submenu_active_index(first_enabled_context_index(&rows));
-            ui.set_context_submenu_content_height(context_menu_content_height(&rows));
-            ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
-            return;
-        }
-        let submenu_is_open = ui.get_context_submenu_open();
-        let request = quick_menu_for_submenu.lock().ok().and_then(|mut menu| {
-            let identity = menu.identity.clone()?;
-            let token = *menu.submenu_tokens.get(&row.node_id)?;
-            if submenu_request_is_duplicate(submenu_is_open, menu.active_submenu_token, token) {
-                return None;
-            }
-            if encoded_index < 0 {
-                if let Some(token) = menu.active_submenu_token {
-                    let rows = menu.submenu_rows.clone();
-                    menu.submenu_history.push((token, rows));
-                }
-            } else {
-                menu.submenu_history.clear();
-            }
-            menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
-            menu.active_submenu_token = Some(token);
-            let preloaded = cached_submenu_rows(&menu, token);
-            menu.submenu_rows.clear();
-            Some((identity, menu.active_submenu_request, token, preloaded))
-        });
-        let Some((identity, submenu_request_id, token, preloaded)) = request else {
-            trace_quick_menu(
-                "quick_menu_submenu_request_skipped",
-                format!(
-                    "encoded_index={} node={} submenu_open={} reason=missing_identity_token_or_duplicate",
-                    encoded_index, row.node_id, submenu_is_open,
-                ),
-            );
-            return;
-        };
-        trace_quick_menu(
-            "quick_menu_submenu_request_started",
-            format!(
-                "session={} request={} submenu_request={} token={} encoded_index={} cached={}",
-                identity.session_id,
-                identity.request_id,
-                submenu_request_id,
-                token,
-                encoded_index,
-                preloaded.is_some(),
-            ),
-        );
-        ui.set_context_submenu_open(true);
-        if encoded_index < 0 {
-            ui.set_context_submenu_parent_anchor_y(ui.get_context_submenu_anchor_y());
-            ui.set_context_submenu_anchor_y(0.0);
-        }
-        if let Some(rows) = preloaded {
-            eprintln!(
-                "{{\"event\":\"shell_submenu_cache_hit\",\"session\":{},\"request\":{},\"submenu_request\":{},\"token\":{},\"item_count\":{}}}",
-                identity.session_id,
-                identity.request_id,
-                submenu_request_id,
-                token,
-                rows.len(),
-            );
-            if let Ok(mut menu) = quick_menu_for_submenu.lock() {
-                menu.submenu_rows = filtered_context_rows(&rows, "");
-            }
-            ui.set_context_submenu_loading(false);
-            project_context_submenu(&ui, &quick_menu_for_submenu);
-            return;
-        }
-        eprintln!(
-            "{{\"event\":\"shell_submenu_cache_miss\",\"session\":{},\"request\":{},\"submenu_request\":{},\"token\":{}}}",
-            identity.session_id,
-            identity.request_id,
-            submenu_request_id,
-            token,
-        );
-        ui.set_context_submenu_loading(true);
-        if row.node_id == NODE_CREATE {
-            let rows = vec![quick_menu_row(
-                1,
-                0,
-                Texts::new(
-                    quick_menu_for_submenu
-                        .lock()
-                        .ok()
-                        .and_then(|menu| menu.language)
-                        .unwrap_or(Language::English),
-                )
-                .folder(),
-                true,
-                false,
-                false,
-            )];
-            if let Ok(mut menu) = quick_menu_for_submenu.lock() {
-                menu.submenu_rows = rows.clone();
-            }
-            ui.set_context_submenu_active_index(0);
-            ui.set_context_submenu_content_height(context_menu_content_height(&rows));
-            ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
-        } else {
-            ui.set_context_submenu_content_height(0.0);
-            ui.set_context_submenu_commands(ModelRc::new(VecModel::from(
-                Vec::<ContextCommandRow>::new(),
-            )));
-        }
-        let _ = shell_menu_for_submenu.send(
-            platform::windows::context_menu::ShellMenuCommand::LoadSubmenu {
-                session_id: identity.session_id,
-                request_id: identity.request_id,
-                submenu_request_id,
-                token,
-            },
-        );
-    });
-
-    let weak = ui.as_weak();
-    let quick_menu_for_close_submenu = quick_menu.clone();
-    ui.on_close_context_submenu(move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_context_submenu_loading(false);
-            if let Ok(mut menu) = quick_menu_for_close_submenu.lock() {
-                menu.create_submenu_open = false;
-            }
-            let restored = quick_menu_for_close_submenu
-                .lock()
-                .ok()
-                .and_then(|mut menu| {
-                    let (token, rows) = menu.submenu_history.pop()?;
-                    menu.active_submenu_token = Some(token);
-                    menu.submenu_rows = rows.clone();
-                    Some(rows)
-                });
-            if let Some(rows) = restored {
-                if let Some(window_id) = window_id_for_ui(&ui) {
-                    let depth = WINDOW_RUNTIMES.with_borrow(|runtimes| {
-                        runtimes.get(&window_id).and_then(|runtime| {
-                            runtime
-                                .quick_menu_popup
-                                .session
-                                .branches()
-                                .len()
-                                .checked_sub(2)
-                        })
-                    });
-                    if let Some(depth) = depth {
-                        WINDOW_RUNTIMES.with_borrow_mut(|runtimes| {
-                            if let Some(runtime) = runtimes.get_mut(&window_id) {
-                                hide_quick_submenu_slots_from(&mut runtime.quick_menu_popup, depth);
-                            }
-                        });
-                    }
-                }
-                ui.set_context_submenu_anchor_y(ui.get_context_submenu_parent_anchor_y());
-                ui.set_context_submenu_active_index(first_enabled_context_index(&rows));
-                ui.set_context_submenu_content_height(context_menu_content_height(&rows));
-                ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
-            } else {
-                ui.set_context_submenu_open(false);
-                ui.set_context_submenu_content_height(0.0);
-            }
-        }
-    });
-
-    let weak = ui.as_weak();
-    ui.on_activate_context_submenu_selection(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let index = ui.get_context_submenu_active_index();
-        if index >= 0
-            && let Some(row) = ui.get_context_submenu_commands().row_data(index as usize)
-            && row.enabled
-            && !row.separator
-        {
-            if row.submenu {
-                ui.invoke_cancel_context_submenu_hover();
-                ui.invoke_open_context_submenu(-index - 1);
-            } else {
-                ui.set_context_menu_open(false);
-                ui.invoke_invoke_context_command(row.id);
-                if !row.shell {
-                    ui.invoke_dismiss_context_menu();
-                }
-            }
-        }
-    });
-
     let quick_menu_for_dismiss = quick_menu.clone();
-    let shell_menu_for_dismiss = shell_menu_worker.clone();
+    let shell_menu_for_dismiss = workers.shell_menu.clone();
     ui.on_dismiss_context_menu(move || {
         let identity = quick_menu_for_dismiss.lock().ok().and_then(|mut menu| {
             menu.active_sidebar_target = None;
@@ -819,6 +667,9 @@ pub(super) fn wire_interaction(
             menu.create_submenu_open = false;
             menu.active_submenu_token = None;
             menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
+            menu.view.search_query.clear();
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
             menu.identity.take()
         });
         if let Some(identity) = identity {
@@ -832,14 +683,14 @@ pub(super) fn wire_interaction(
     });
 }
 
-pub(super) fn wire_command(
+pub(super) fn build_command_invoker(
     ui: &AppWindow,
     state: &WindowSessions,
     workers: &WorkerSenders,
     confirmations: &ConfirmationWindows,
     quick_menu: &SharedQuickMenu,
     context_anchor: Arc<Mutex<(bool, i32, i32)>>,
-) {
+) -> Rc<dyn Fn(i32)> {
     let network_location_rename_ui = workers.network_location_rename.clone();
     let webdav_location_ui = workers.webdav_location.clone();
     let sender = workers.directory.clone();
@@ -858,7 +709,7 @@ pub(super) fn wire_command(
     let quick_menu_for_command = quick_menu.clone();
     let shell_menu_for_command = shell_menu_worker.clone();
     let everything_for_context_command = everything_sender.clone();
-    ui.on_invoke_context_command(move |command| {
+    Rc::new(move |command| {
         let mut regions = RefreshRegions::STATUS | RefreshRegions::COLUMNS;
         match command {
             1 => {
@@ -866,14 +717,18 @@ pub(super) fn wire_command(
                     .lock()
                     .ok()
                     .and_then(|menu| menu.built_in_key.clone())
-                    .is_some_and(|key| quick_menu_key_is_current(&state_for_context_command.shared, &key));
+                    .is_some_and(|key| {
+                        quick_menu_key_is_current(&state_for_context_command.shared, &key)
+                    });
                 if current {
                     create_default_folder(&state_for_context_command, &sender_for_context_command);
                 }
             }
             2 => request_clipboard_write(&state_for_context_command, &clipboard_for_context, false),
             3 => request_clipboard_write(&state_for_context_command, &clipboard_for_context, true),
-            4 => request_clipboard_paste(&state_for_context_command, &clipboard_for_context, &sender),
+            4 => {
+                request_clipboard_paste(&state_for_context_command, &clipboard_for_context, &sender)
+            }
             5 => begin_rename_ui(&weak, &state_for_context_command),
             6 => {
                 if context_delete_request(6, platform::windows::shift_key_down()) == Some(true) {
@@ -913,7 +768,10 @@ pub(super) fn wire_command(
                         .lock()
                         .map(|app| app.language)
                         .unwrap_or(Language::Chinese);
-                    let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
+                    let Some(parent) = path
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                    else {
                         if let Ok(mut app) = state_for_context_command.lock()
                             && let Some(tab) = app.tab_mut(origin_tab_id)
                         {
@@ -923,7 +781,11 @@ pub(super) fn wire_command(
                             ));
                         }
                         if let Some(ui) = weak.upgrade() {
-                            refresh_regions(&ui, &state_for_context_command, RefreshRegions::STATUS);
+                            refresh_regions(
+                                &ui,
+                                &state_for_context_command,
+                                RefreshRegions::STATUS,
+                            );
                         }
                         return;
                     };
@@ -938,25 +800,31 @@ pub(super) fn wire_command(
                     );
                 }
             }
-            command if (CMD_SIDEBAR_VISIBILITY_BASE..CMD_SIDEBAR_VISIBILITY_BASE + 5)
-                .contains(&command) =>
+            command
+                if (CMD_SIDEBAR_VISIBILITY_BASE..CMD_SIDEBAR_VISIBILITY_BASE + 5)
+                    .contains(&command) =>
             {
-                let is_sidebar_background = quick_menu_for_command.lock().ok().is_some_and(|menu| {
-                    menu.built_in_key.as_ref().is_some_and(|key| {
-                        matches!(key.scope, QuickMenuScope::SidebarBackground)
-                            && quick_menu_key_is_current(&state_for_context_command.shared, key)
-                    })
-                });
-                if is_sidebar_background
-                    && let Ok(mut app) = state_for_context_command.lock()
-                {
+                let is_sidebar_background =
+                    quick_menu_for_command.lock().ok().is_some_and(|menu| {
+                        menu.built_in_key.as_ref().is_some_and(|key| {
+                            matches!(key.scope, QuickMenuScope::SidebarBackground)
+                                && quick_menu_key_is_current(&state_for_context_command.shared, key)
+                        })
+                    });
+                if is_sidebar_background && let Ok(mut app) = state_for_context_command.lock() {
                     toggle_sidebar_visibility(&mut app.sidebar_visibility, command);
                 }
-                refresh_all_windows(&state_for_context_command.shared, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
+                refresh_all_windows(
+                    &state_for_context_command.shared,
+                    RefreshRegions::SIDEBAR | RefreshRegions::HOME,
+                );
             }
             CMD_QUICK_ACCESS_PIN | CMD_QUICK_ACCESS_UNPIN => {
-                let path = current_sidebar_menu_target(&state_for_context_command, &quick_menu_for_command)
-                    .and_then(|target| target.quick_access_path);
+                let path = current_sidebar_menu_target(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                )
+                .and_then(|target| target.quick_access_path);
                 if let Some(path) = path {
                     submit_quick_access_change(
                         state_for_context_command.shared.clone(),
@@ -966,15 +834,25 @@ pub(super) fn wire_command(
                 }
             }
             webdav_ui::CMD_ADD_WEBDAV_LOCATION => {
-                let Some(window) = webdav_location_ui.upgrade() else { return };
+                let Some(window) = webdav_location_ui.upgrade() else {
+                    return;
+                };
                 let Some(owner) = weak.upgrade() else { return };
                 if let Ok(app) = state_for_context_command.lock() {
                     webdav_ui::show_new_dialog(&window, &owner, &app);
                 }
             }
             webdav_ui::CMD_EDIT_WEBDAV_LOCATION => {
-                let Some(id) = quick_menu_for_command.lock().ok().and_then(|menu| menu.active_network_location) else { return };
-                let Some(window) = webdav_location_ui.upgrade() else { return };
+                let Some(id) = quick_menu_for_command
+                    .lock()
+                    .ok()
+                    .and_then(|menu| menu.active_network_location)
+                else {
+                    return;
+                };
+                let Some(window) = webdav_location_ui.upgrade() else {
+                    return;
+                };
                 let Some(owner) = weak.upgrade() else { return };
                 if let Ok(app) = state_for_context_command.lock() {
                     webdav_ui::show_edit_dialog(&window, &owner, &app, id);
@@ -990,12 +868,7 @@ pub(super) fn wire_command(
                 });
                 if let Some((tab_id, entries)) = opened {
                     regions = regions | RefreshRegions::CONTENT;
-                    webdav_ui::open_entry(
-                        &state_for_context_command,
-                        &sender,
-                        tab_id,
-                        &entries[0],
-                    );
+                    webdav_ui::open_entry(&state_for_context_command, &sender, tab_id, &entries[0]);
                 } else if let Some(entries) = state_for_context_command
                     .lock()
                     .ok()
@@ -1036,14 +909,19 @@ pub(super) fn wire_command(
                     Some((tab.id, place))
                 });
                 if let Some((tab_id, place)) = target {
-                    let owner_hwnd = weak.upgrade().map(|ui| native_window_handle(&ui)).unwrap_or(0);
+                    let owner_hwnd = weak
+                        .upgrade()
+                        .map(|ui| native_window_handle(&ui))
+                        .unwrap_or(0);
                     let shared = state_for_context_command.shared.clone();
                     let sender_for_upload = sender.clone();
                     let pick_folder = command == webdav_ui::CMD_WEBDAV_UPLOAD_FOLDER;
                     thread::spawn(move || {
                         let picked = if pick_folder {
-                            platform::windows::everything_file_picker::pick_upload_folder(owner_hwnd)
-                                .map(|path| path.map(|p| vec![p]))
+                            platform::windows::everything_file_picker::pick_upload_folder(
+                                owner_hwnd,
+                            )
+                            .map(|path| path.map(|p| vec![p]))
                         } else {
                             platform::windows::everything_file_picker::pick_upload_files(owner_hwnd)
                         };
@@ -1079,7 +957,11 @@ pub(super) fn wire_command(
                 request_clipboard_write(&state_for_context_command, &clipboard_for_context, true);
             }
             webdav_ui::CMD_WEBDAV_PASTE => {
-                request_clipboard_paste(&state_for_context_command, &clipboard_for_context, &sender);
+                request_clipboard_paste(
+                    &state_for_context_command,
+                    &clipboard_for_context,
+                    &sender,
+                );
             }
             webdav_ui::CMD_WEBDAV_RENAME => {
                 begin_rename_ui(&weak, &state_for_context_command);
@@ -1098,40 +980,91 @@ pub(super) fn wire_command(
                     let name = network_location_default_name(&path);
                     let mut catalog = NetworkLocationCatalog::new(app.network_locations.clone());
                     match catalog.add_unc(path, name) {
-                        Ok(_) => { app.network_locations = catalog.locations().to_vec(); app.network_location_generation = app.network_location_generation.wrapping_add(1).max(1); },
+                        Ok(_) => {
+                            app.network_locations = catalog.locations().to_vec();
+                            app.network_location_generation =
+                                app.network_location_generation.wrapping_add(1).max(1);
+                        }
                         Err(crate::network::NetworkLocationCatalogError::DuplicateTarget) => {}
                         Err(error) => app
                             .operation_errors
                             .push(format!("Failed to add network location: {error:?}")),
                     }
                 }
-                refresh_all_windows(&state_for_context_command, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
+                refresh_all_windows(
+                    &state_for_context_command,
+                    RefreshRegions::SIDEBAR | RefreshRegions::HOME,
+                );
             }
             CMD_NETWORK_LOCATION_OPEN => {
                 regions = regions | RefreshRegions::CONTENT;
-                let sidebar = current_sidebar_menu_target(&state_for_context_command, &quick_menu_for_command);
+                let sidebar = current_sidebar_menu_target(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                );
                 if let Some(sidebar) = sidebar {
                     match sidebar.destination {
                         SidebarDestination::Directory(path) => {
-                            let tab_id = state_for_context_command.lock().ok().map(|app| app.active_window_state().active_tab);
-                            if let Some(tab_id) = tab_id { submit_path_navigation(&sender, &network_sender, &state_for_context_command, tab_id, path, NavigationKind::Normal); }
+                            let tab_id = state_for_context_command
+                                .lock()
+                                .ok()
+                                .map(|app| app.active_window_state().active_tab);
+                            if let Some(tab_id) = tab_id {
+                                submit_path_navigation(
+                                    &sender,
+                                    &network_sender,
+                                    &state_for_context_command,
+                                    tab_id,
+                                    path,
+                                    NavigationKind::Normal,
+                                );
+                            }
                         }
                         SidebarDestination::Library(library) => {
-                            let tab_id = state_for_context_command.lock().ok().map(|app| app.active_window_state().active_tab);
-                            if let Some(tab_id) = tab_id { submit_library_navigation(&sender, &state_for_context_command, tab_id, library, NavigationKind::Normal); }
-                        }
-                        SidebarDestination::External(identity) => { thread::spawn(move || { let _ = platform::open_path(&identity); }); }
-                        SidebarDestination::WebDav(place) => {
-                            let tab_id = state_for_context_command.lock().ok().map(|app| app.active_window_state().active_tab);
+                            let tab_id = state_for_context_command
+                                .lock()
+                                .ok()
+                                .map(|app| app.active_window_state().active_tab);
                             if let Some(tab_id) = tab_id {
-                                submit_webdav_navigation(&sender, &state_for_context_command, tab_id, place, NavigationKind::Normal);
+                                submit_library_navigation(
+                                    &sender,
+                                    &state_for_context_command,
+                                    tab_id,
+                                    library,
+                                    NavigationKind::Normal,
+                                );
+                            }
+                        }
+                        SidebarDestination::External(identity) => {
+                            thread::spawn(move || {
+                                let _ = platform::open_path(&identity);
+                            });
+                        }
+                        SidebarDestination::WebDav(place) => {
+                            let tab_id = state_for_context_command
+                                .lock()
+                                .ok()
+                                .map(|app| app.active_window_state().active_tab);
+                            if let Some(tab_id) = tab_id {
+                                submit_webdav_navigation(
+                                    &sender,
+                                    &state_for_context_command,
+                                    tab_id,
+                                    place,
+                                    NavigationKind::Normal,
+                                );
                             }
                         }
                     }
-                    if let Some(ui) = weak.upgrade() { refresh_regions(&ui, &state_for_context_command, regions); }
+                    if let Some(ui) = weak.upgrade() {
+                        refresh_regions(&ui, &state_for_context_command, regions);
+                    }
                     return;
                 }
-                let target = selected_network_location_target(&state_for_context_command, &quick_menu_for_command);
+                let target = selected_network_location_target(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                );
                 match target {
                     Some(NetworkTarget::WindowsPath(path)) => {
                         let tab_id = state_for_context_command
@@ -1181,16 +1114,40 @@ pub(super) fn wire_command(
             }
             CMD_NETWORK_LOCATION_OPEN_NEW_TAB => {
                 regions = regions | RefreshRegions::CONTENT;
-                let sidebar = current_sidebar_menu_target(&state_for_context_command, &quick_menu_for_command);
+                let sidebar = current_sidebar_menu_target(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                );
                 if let Some(sidebar) = sidebar {
                     match sidebar.destination {
                         SidebarDestination::Directory(path) => {
-                            let tab_id = state_for_context_command.lock().ok().map(|mut app| app.create_tab(NavigationLocation::Directory(path.clone())));
-                            if let Some(tab_id) = tab_id { submit_path_navigation(&sender, &network_sender, &state_for_context_command, tab_id, path, NavigationKind::Refresh); }
+                            let tab_id = state_for_context_command.lock().ok().map(|mut app| {
+                                app.create_tab(NavigationLocation::Directory(path.clone()))
+                            });
+                            if let Some(tab_id) = tab_id {
+                                submit_path_navigation(
+                                    &sender,
+                                    &network_sender,
+                                    &state_for_context_command,
+                                    tab_id,
+                                    path,
+                                    NavigationKind::Refresh,
+                                );
+                            }
                         }
                         SidebarDestination::Library(library) => {
-                            let tab_id = state_for_context_command.lock().ok().map(|mut app| app.create_tab(NavigationLocation::Library(library.clone())));
-                            if let Some(tab_id) = tab_id { submit_library_navigation(&sender, &state_for_context_command, tab_id, library, NavigationKind::Refresh); }
+                            let tab_id = state_for_context_command.lock().ok().map(|mut app| {
+                                app.create_tab(NavigationLocation::Library(library.clone()))
+                            });
+                            if let Some(tab_id) = tab_id {
+                                submit_library_navigation(
+                                    &sender,
+                                    &state_for_context_command,
+                                    tab_id,
+                                    library,
+                                    NavigationKind::Refresh,
+                                );
+                            }
                         }
                         SidebarDestination::WebDav(place) => {
                             let tab_id = state_for_context_command.lock().ok().map(|mut app| {
@@ -1208,10 +1165,15 @@ pub(super) fn wire_command(
                         }
                         SidebarDestination::External(_) => {}
                     }
-                    if let Some(ui) = weak.upgrade() { refresh_regions(&ui, &state_for_context_command, regions); }
+                    if let Some(ui) = weak.upgrade() {
+                        refresh_regions(&ui, &state_for_context_command, regions);
+                    }
                     return;
                 }
-                let path = selected_network_location_path(&state_for_context_command, &quick_menu_for_command);
+                let path = selected_network_location_path(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                );
                 if let Some(path) = path {
                     let tab_id = state_for_context_command
                         .lock()
@@ -1238,22 +1200,19 @@ pub(super) fn wire_command(
                 }
             }
             CMD_NETWORK_LOCATION_RENAME => {
-                let selected = selected_network_location(
-                    &state_for_context_command,
-                    &quick_menu_for_command,
-                )
-                .and_then(|location| {
-                    state_for_context_command.lock().ok().map(|app| {
-                        (
-                            location,
-                            app.language,
-                            app.dark_theme(),
-                        )
-                    })
-                });
-                if let (Some((location, language, dark_theme)), Some(window), Some(ui)) =
-                    (selected, network_location_rename_ui.upgrade(), weak.upgrade())
-                {
+                let selected =
+                    selected_network_location(&state_for_context_command, &quick_menu_for_command)
+                        .and_then(|location| {
+                            state_for_context_command
+                                .lock()
+                                .ok()
+                                .map(|app| (location, app.language, app.dark_theme()))
+                        });
+                if let (Some((location, language, dark_theme)), Some(window), Some(ui)) = (
+                    selected,
+                    network_location_rename_ui.upgrade(),
+                    weak.upgrade(),
+                ) {
                     configure_network_location_rename_window(
                         &window,
                         location.id,
@@ -1266,8 +1225,22 @@ pub(super) fn wire_command(
                 }
             }
             CMD_NETWORK_LOCATION_COPY_ADDRESS => {
-                let sidebar_path = current_sidebar_menu_target(&state_for_context_command, &quick_menu_for_command).and_then(|target| match target.destination { SidebarDestination::Directory(path) | SidebarDestination::External(path) => Some(path), SidebarDestination::Library(_) | SidebarDestination::WebDav(_) => None });
-                if let Some(path) = sidebar_path.or_else(|| selected_network_location_path(&state_for_context_command, &quick_menu_for_command)) {
+                let sidebar_path = current_sidebar_menu_target(
+                    &state_for_context_command,
+                    &quick_menu_for_command,
+                )
+                .and_then(|target| match target.destination {
+                    SidebarDestination::Directory(path) | SidebarDestination::External(path) => {
+                        Some(path)
+                    }
+                    SidebarDestination::Library(_) | SidebarDestination::WebDav(_) => None,
+                });
+                if let Some(path) = sidebar_path.or_else(|| {
+                    selected_network_location_path(
+                        &state_for_context_command,
+                        &quick_menu_for_command,
+                    )
+                }) {
                     let result = platform::windows::clipboard::write_text(path.as_os_str());
                     if let Err(error) = result
                         && let Ok(mut app) = state_for_context_command.lock()
@@ -1287,10 +1260,8 @@ pub(super) fn wire_command(
                         && location.shell_path.is_some()
                 }) =>
             {
-                let selected = selected_network_location(
-                    &state_for_context_command,
-                    &quick_menu_for_command,
-                );
+                let selected =
+                    selected_network_location(&state_for_context_command, &quick_menu_for_command);
                 if let Some(location) = selected
                     && let Some(delete_ui) = delete_weak_for_context.upgrade()
                 {
@@ -1299,15 +1270,21 @@ pub(super) fn wire_command(
                         .map(|app| app.language)
                         .unwrap_or(Language::Chinese);
                     delete_ui.set_kind(0);
-                    delete_ui.set_title_text(match language {
-                        Language::Chinese => "移除此网络位置？",
-                        Language::English => "Remove this network location?",
-                    }.into());
+                    delete_ui.set_title_text(
+                        match language {
+                            Language::Chinese => "移除此网络位置？",
+                            Language::English => "Remove this network location?",
+                        }
+                        .into(),
+                    );
                     delete_ui.set_detail_text(explorer_network_location_warning(language).into());
-                    delete_ui.set_primary_text(match language {
-                        Language::Chinese => "移除",
-                        Language::English => "Remove",
-                    }.into());
+                    delete_ui.set_primary_text(
+                        match language {
+                            Language::Chinese => "移除",
+                            Language::English => "Remove",
+                        }
+                        .into(),
+                    );
                     if let Ok(mut app) = state_for_context_command.lock() {
                         app.pending_permanent_delete = None;
                         app.pending_imported_network_location_remove = Some(location);
@@ -1353,17 +1330,26 @@ pub(super) fn wire_command(
                         _ => unreachable!(),
                     };
                     match result {
-                        Ok(_) => { app.network_locations = catalog.locations().to_vec(); app.network_location_generation = app.network_location_generation.wrapping_add(1).max(1); },
+                        Ok(_) => {
+                            app.network_locations = catalog.locations().to_vec();
+                            app.network_location_generation =
+                                app.network_location_generation.wrapping_add(1).max(1);
+                        }
                         Err(error) => app
                             .operation_errors
                             .push(format!("Failed to manage network location: {error:?}")),
                     }
                 }
-                refresh_all_windows(&state_for_context_command.shared, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
+                refresh_all_windows(
+                    &state_for_context_command.shared,
+                    RefreshRegions::SIDEBAR | RefreshRegions::HOME,
+                );
             }
             command if (CMD_VIEW_BASE..CMD_VIEW_BASE + 8).contains(&command) => {
                 if let Some(mode) = ViewMode::from_storage_code((command - CMD_VIEW_BASE) as u8) {
-                    let anchor = weak.upgrade().and_then(|ui| capture_zoom_anchor(&ui, 16.0, 0.0));
+                    let anchor = weak
+                        .upgrade()
+                        .and_then(|ui| capture_zoom_anchor(&ui, 16.0, 0.0));
                     set_view_mode(&state_for_context_command, mode);
                     refresh_view_windows(&state_for_context_command, weak.upgrade().as_ref());
                     if let Some(ui) = weak.upgrade() {
@@ -1478,11 +1464,13 @@ pub(super) fn wire_command(
                     return;
                 };
                 let command_id = (command - SHELL_CONTEXT_COMMAND_BASE) as u32;
-                let shell_delete_permanent = quick_menu_for_command.lock().ok().is_some_and(|menu| {
-                    menu.all_rows.iter().any(|row| {
-                        row.id == command && row.search_text.as_str().eq_ignore_ascii_case("delete")
-                    })
-                }) && platform::windows::shift_key_down();
+                let shell_delete_permanent =
+                    quick_menu_for_command.lock().ok().is_some_and(|menu| {
+                        menu.all_rows.iter().any(|row| {
+                            row.id == command
+                                && row.search_text.as_str().eq_ignore_ascii_case("delete")
+                        })
+                    }) && platform::windows::shift_key_down();
                 if let Ok(mut menu) = quick_menu_for_command.lock() {
                     menu.pending_shell_delete_permanent = shell_delete_permanent;
                 }
@@ -1549,5 +1537,5 @@ pub(super) fn wire_command(
         if let Some(ui) = weak.upgrade() {
             refresh_regions(&ui, &state_for_context_command, regions);
         }
-    });
+    })
 }

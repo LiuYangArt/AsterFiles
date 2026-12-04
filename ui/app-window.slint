@@ -85,18 +85,6 @@ export component AppWindow inherits Window {
     in property <[ColumnRow]> columns <=> overlays.columns;
     in property <float> insertion-indicator-width: 5;
     out property <color> insertion-indicator-color: VisualStyle.accent;
-    in property <[ContextCommandRow]> context-commands;
-    in property <[ContextCommandRow]> context-submenu-commands;
-    in-out property <string> context-search: "";
-    in-out property <int> context-active-index: -1;
-    in-out property <int> context-submenu-active-index: -1;
-    in-out property <bool> context-submenu-open: false;
-    in-out property <bool> context-submenu-loading: false;
-    in-out property <length> context-submenu-anchor-y: 0px;
-    in-out property <length> context-submenu-parent-anchor-y: 0px;
-    in-out property <length> context-menu-content-height: 0px;
-    in-out property <length> context-submenu-content-height: 0px;
-    in-out property <bool> context-shell-loading: false;
     in property <[OperationRow]> operations;
     in-out property <length> file-viewport-y: 0px;
     private property <length> list-viewport-y: 0px;
@@ -311,7 +299,6 @@ export component AppWindow inherits Window {
         root.context-menu-anchor-x = x * 1px;
         root.context-menu-anchor-y = y * 1px;
         root.context-menu-open = false; root.dismiss-context-menu();
-        root.context-search = "";
         root.drop-menu-open = true;
     }
     callback new-tab <=> tab-bar.new-tab;
@@ -349,17 +336,6 @@ export component AppWindow inherits Window {
     callback show-entry-menu(int, float, float);
 
     callback show-background-menu(float, float);
-    callback reopen-context-menu(float, float);
-    callback invoke-context-command(int);
-    callback filter-context-menu(string);
-    callback move-context-selection(int);
-    callback move-context-submenu-selection(int);
-    callback activate-context-selection();
-    callback activate-context-submenu-selection();
-    callback open-context-submenu(int);
-    callback hover-context-submenu(int);
-    callback cancel-context-submenu-hover();
-    callback close-context-submenu();
     callback dismiss-context-menu <=> tab-bar.dismiss-context-menu;
     callback copy-selection(bool);
     callback request-undo();

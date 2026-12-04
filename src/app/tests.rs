@@ -2649,22 +2649,23 @@ fn quick_menu_snapshots_are_isolated_by_full_context_key() {
 }
 #[test]
 fn issue_72_filter_synchronizes_search_before_projection() {
-    let source = include_str!("callbacks/context_menu.rs");
-    let filter = source
-        .split_once("ui.on_filter_context_menu(move |query| {")
-        .expect("context menu filter exists")
-        .1
-        .split_once("ui.on_move_context_selection")
-        .expect("context menu filter has a callback boundary")
-        .0;
-    let synchronize = filter
-        .find("ui.set_context_search(query.clone());")
-        .expect("filter stores the current search");
-    let project = filter
-        .find("project_filtered_context_menu(&ui, &quick_menu_for_filter, query.as_str());")
-        .expect("filter projects matching rows");
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless app window should initialize");
+    let menu = Arc::new(Mutex::new(QuickMenuState {
+        all_rows: vec![
+            quick_menu_row(1, 0, "复制", true, false, false),
+            quick_menu_row(2, 0, "粘贴", true, false, false),
+        ],
+        ..Default::default()
+    }));
 
-    assert!(synchronize < project);
+    callbacks::context_menu::filter_context_menu(&ui, &menu, "zt");
+
+    let state = menu.lock().expect("quick menu mutex is not poisoned");
+    assert_eq!(state.view.search_query, "zt");
+    assert_eq!(state.view.filtered_rows.len(), 1);
+    assert_eq!(state.view.filtered_rows[0].id, 2);
+    assert_eq!(state.view.active_index, 0);
 }
 
 #[test]

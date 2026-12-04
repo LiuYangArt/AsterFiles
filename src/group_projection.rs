@@ -103,6 +103,7 @@ pub enum ListVisualRow {
     },
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OffsetLocation {
     pub row_index: usize,
@@ -133,6 +134,7 @@ impl VisualOffsets {
         self.row_starts.get(row_index).copied()
     }
 
+    #[cfg(test)]
     pub fn locate(&self, offset: u64) -> Option<OffsetLocation> {
         if offset >= self.total_extent || self.row_starts.is_empty() {
             return None;
