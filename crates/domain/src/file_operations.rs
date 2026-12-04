@@ -1,7 +1,5 @@
-#![allow(dead_code)]
-
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -612,7 +610,6 @@ pub struct OperationTask {
     pub conflict: Option<OperationConflict>,
     pub result: Option<OperationResult>,
     pub cancellation: CancellationToken,
-    conflict_defaults: HashMap<ConflictCategory, ConflictAction>,
 }
 
 impl OperationTask {
@@ -652,7 +649,6 @@ impl OperationTask {
             conflict: None,
             result: None,
             cancellation: CancellationToken::new(),
-            conflict_defaults: HashMap::new(),
         }
     }
 
@@ -671,9 +667,6 @@ impl OperationTask {
         self.state = next;
         Ok(())
     }
-    pub fn conflict_default(&self, category: ConflictCategory) -> Option<ConflictAction> {
-        self.conflict_defaults.get(&category).copied()
-    }
     pub fn set_conflict(
         &mut self,
         conflict: OperationConflict,
@@ -686,17 +679,13 @@ impl OperationTask {
     }
     pub fn resolve_conflict(
         &mut self,
-        decision: ConflictDecision,
+        _decision: ConflictDecision,
     ) -> Result<(), StateTransitionError> {
-        let Some(conflict) = self.conflict.take() else {
+        if self.conflict.take().is_none() {
             return Err(StateTransitionError {
                 from: self.state,
                 to: OperationState::Running,
             });
-        };
-        if decision.apply_to_all {
-            self.conflict_defaults
-                .insert(conflict.category, decision.action);
         }
         self.cancellation.resume();
         self.progress.recent_speed_bps = None;
@@ -769,7 +758,6 @@ impl OperationTask {
         self.started_at = Instant::now();
         self.finished_at = None;
         self.cancellation = CancellationToken::new();
-        self.conflict_defaults.clear();
         true
     }
 }
@@ -1004,9 +992,6 @@ impl OperationManager {
         self.active[task.resource.index()] = None;
         Ok(())
     }
-    pub fn prune_transient(&mut self, minimum_age: Duration) -> usize {
-        self.prune_transient_with_retained_cleanup(minimum_age, minimum_age)
-    }
     pub fn prune_transient_with_retained_cleanup(
         &mut self,
         minimum_age: Duration,
@@ -1073,19 +1058,6 @@ impl OperationManager {
         self.tasks.remove(&id).is_some()
     }
 
-    pub fn remove_terminal(&mut self, id: OperationId) -> bool {
-        let Some(resource) = self
-            .tasks
-            .get(&id)
-            .filter(|task| task.state.is_terminal())
-            .map(|task| task.resource)
-        else {
-            return false;
-        };
-        self.tasks.remove(&id);
-        self.queues[resource.index()].retain(|queued| *queued != id);
-        true
-    }
     pub fn retry(&mut self, id: OperationId) -> bool {
         let resource = self.tasks.get(&id).map(|task| task.resource);
         if resource.is_some_and(|resource| self.active[resource.index()] == Some(id)) {
@@ -1603,40 +1575,6 @@ mod tests {
                 to: OperationState::Completed
             })
         );
-    }
-    #[test]
-    fn conflict_default_is_scoped_to_category() {
-        let mut task = OperationTask::new(
-            OperationId(1),
-            OperationResource::Local,
-            FileOperationKind::Copy,
-            None,
-            vec![item("a")],
-        );
-        task.transition(OperationState::Preflight).unwrap();
-        task.transition(OperationState::Running).unwrap();
-        let snapshot = FileSnapshot {
-            path: PathBuf::from("a"),
-            is_directory: false,
-            size_bytes: Some(1),
-            modified: None,
-        };
-        task.set_conflict(OperationConflict {
-            category: ConflictCategory::ExistingFile,
-            source: snapshot.clone(),
-            destination: snapshot,
-        })
-        .unwrap();
-        task.resolve_conflict(ConflictDecision {
-            action: ConflictAction::Skip,
-            apply_to_all: true,
-        })
-        .unwrap();
-        assert_eq!(
-            task.conflict_default(ConflictCategory::ExistingFile),
-            Some(ConflictAction::Skip)
-        );
-        assert_eq!(task.conflict_default(ConflictCategory::TypeMismatch), None);
     }
     #[test]
     fn conflict_wait_is_excluded_from_active_elapsed_time() {

@@ -7392,9 +7392,7 @@ fn project_context_menu(
         .unwrap_or_default();
     ui.set_context_search("".into());
     ui.set_context_shell_loading(loading);
-    ui.set_context_shell_elapsed_ms(0);
     ui.set_context_submenu_open(false);
-    ui.set_context_submenu_parent_open(false);
     ui.set_context_submenu_loading(false);
     ui.set_context_submenu_commands(ModelRc::new(
         VecModel::from(Vec::<ContextCommandRow>::new()),
@@ -8542,13 +8540,10 @@ fn open_submenu_slot_row(window_id: WindowId, depth: usize, index: i32) -> bool 
             return None;
         }
         let row = popup.branches.get(depth)?.rows.get(index as usize)?.clone();
-        (row.enabled && row.submenu && row.node_id > 0).then_some((
-            row.node_id,
-            popup.branches.get(depth)?.rows.clone(),
-            popup.branches.get(depth)?.anchor_y,
-        ))
+        (row.enabled && row.submenu && row.node_id > 0)
+            .then_some((row.node_id, popup.branches.get(depth)?.anchor_y))
     });
-    let Some((node_id, parent_rows, parent_anchor_y)) = prepared else {
+    let Some((node_id, parent_anchor_y)) = prepared else {
         return false;
     };
     let ui = WINDOW_RUNTIMES.with_borrow(|runtimes| {
@@ -8563,9 +8558,6 @@ fn open_submenu_slot_row(window_id: WindowId, depth: usize, index: i32) -> bool 
     let Some(ui) = ui else {
         return false;
     };
-    let parent_height = context_menu_content_height(&parent_rows);
-    ui.set_context_submenu_parent_commands(ModelRc::new(VecModel::from(parent_rows)));
-    ui.set_context_submenu_parent_content_height(parent_height);
     ui.set_context_submenu_parent_anchor_y(parent_anchor_y);
     ui.set_context_submenu_active_index(index);
     ui.invoke_open_context_submenu(-index - 1);
@@ -13963,7 +13955,6 @@ fn start_shell_menu_event_pump(
                         }
                         if ui.get_context_menu_open() {
                             ui.set_context_shell_loading(false);
-                            ui.set_context_shell_elapsed_ms(elapsed_ms.min(i32::MAX as u128) as i32);
                             project_filtered_context_menu(
                                 &ui,
                                 &menu_state,

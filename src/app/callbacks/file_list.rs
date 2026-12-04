@@ -112,11 +112,6 @@ pub(super) fn wire_open(ui: &AppWindow, state: &WindowSessions, workers: &Worker
 pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &WorkerSenders) {
     let sender = workers.directory.clone();
     let network_sender = workers.network_directory.clone();
-    let action_workers = actions::ActionWorkers {
-        directory: workers.directory.clone(),
-        network_directory: workers.network_directory.clone(),
-        operation: workers.operation.clone(),
-    };
     let weak = ui.as_weak();
     let sender_for_activate_entry = sender.clone();
     let network_sender_for_activate_entry = network_sender.clone();
@@ -216,52 +211,6 @@ pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &W
                 &timer,
                 interval,
             );
-        }
-    });
-    let weak = ui.as_weak();
-    let state_for_select = state.clone();
-    let selection_workers = action_workers.clone();
-    ui.on_select_entry(move |entry_id, toggle, extend| {
-        if let Some(ui) = weak.upgrade() {
-            ui.invoke_cancel_delayed_rename(true);
-        }
-        let Ok(target) = actions::target(&state_for_select) else {
-            return;
-        };
-        let previous = state_for_select.shared.lock().ok().and_then(|app| {
-            app.tab(target.tab_id)
-                .map(|tab| (tab.selected.clone(), tab.focused))
-        });
-        if actions::execute(
-            &state_for_select.shared,
-            &selection_workers,
-            actions::Action::Select {
-                target: actions::EntryTarget {
-                    tab: target,
-                    entry_id: EntryId(entry_id as u32),
-                },
-                toggle,
-                extend,
-            },
-        )
-        .is_err()
-        {
-            return;
-        }
-        let changed = state_for_select
-            .shared
-            .lock()
-            .ok()
-            .and_then(|app| {
-                app.tab(target.tab_id).map(|tab| match &previous {
-                    Some((selected, focused)) => selection_changed_rows(selected, *focused, tab),
-                    None => tab.selected.iter().copied().chain(tab.focused).collect(),
-                })
-            })
-            .unwrap_or_default();
-        if let Some(ui) = weak.upgrade() {
-            update_file_rows(&ui, &state_for_select, target.tab_id, &changed);
-            update_selection_summary(&ui, &state_for_select);
         }
     });
 

@@ -51,31 +51,6 @@ pub(super) fn wire_operations(
             submit_delete(&state_for_delete, &sender_for_delete, false);
         }
     });
-    let weak = ui.as_weak();
-    let state_for_cancel_operation = state.clone();
-    ui.on_cancel_operation(move |id| {
-        if webdav_ui::cancel_transfer(id as u64) {
-            if let Some(ui) = weak.upgrade() {
-                refresh_regions(&ui, &state_for_cancel_operation, RefreshRegions::STATUS);
-            }
-            return;
-        }
-        let _ = actions::cancel(
-            &state_for_cancel_operation.shared,
-            state_for_cancel_operation.window_id,
-            OperationId(id as u64),
-        );
-        if let Some(ui) = weak.upgrade() {
-            refresh_regions(&ui, &state_for_cancel_operation, RefreshRegions::STATUS);
-        }
-    });
-    let state_for_retry = state.clone();
-    let sender_for_retry = operation_sender.clone();
-    ui.on_retry_operation(move |id| {
-        if let Some(request) = prepare_retry(&state_for_retry, OperationId(id as u64)) {
-            let _ = sender_for_retry.send(request);
-        }
-    });
 }
 
 pub(super) fn wire_close(

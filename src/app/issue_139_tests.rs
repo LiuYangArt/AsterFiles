@@ -87,7 +87,11 @@ fn issue_139_completed_skip_does_not_close_other_live_or_failed_tasks() {
         let completed = complete_transfer_with_skips(&mut app, FileOperationKind::Copy, 1);
         let other = submit_running_transfer(&mut app, FileOperationKind::Copy);
         app.operations.task_mut(other).unwrap().state = state;
-        assert_eq!(app.operations.prune_transient(Duration::ZERO), 1);
+        assert_eq!(
+            app.operations
+                .prune_transient_with_retained_cleanup(Duration::ZERO, Duration::ZERO),
+            1
+        );
         assert!(app.operations.task(completed).is_none());
         assert_eq!(operation_rows(&app).len(), 1);
         assert!(!should_close_operation_window(&app), "{state:?}");

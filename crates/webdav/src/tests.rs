@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -674,11 +674,6 @@ fn working_set() -> u64 {
     } else {
         counters.working_set_size as u64
     }
-}
-
-#[allow(dead_code)]
-fn _touch_counter(counter: &AtomicU64) {
-    counter.fetch_add(1, Ordering::Relaxed);
 }
 
 #[derive(Default)]

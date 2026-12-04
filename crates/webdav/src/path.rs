@@ -45,10 +45,6 @@ impl ResourcePath {
         &self.segments
     }
 
-    pub fn is_root(&self) -> bool {
-        self.segments.is_empty()
-    }
-
     pub fn name(&self) -> Option<&str> {
         self.segments.last().map(String::as_str)
     }
@@ -79,21 +75,6 @@ impl ResourcePath {
         (self.segments.len() == parent.segments.len() + 1 && self.starts_with(parent))
             .then(|| self.segments.last().map(String::as_str))
             .flatten()
-    }
-
-    /// Breadcrumb chain from the connection root through this path.
-    pub fn chain_from(&self, root: &Self) -> Option<Vec<Self>> {
-        if !self.starts_with(root) {
-            return None;
-        }
-        let mut chain = Vec::new();
-        let mut cursor = root.clone();
-        chain.push(cursor.clone());
-        for segment in &self.segments[root.segments.len()..] {
-            cursor.segments.push(segment.clone());
-            chain.push(cursor.clone());
-        }
-        Some(chain)
     }
 
     pub fn join_child(&self, name: &str) -> Result<Self, PathError> {

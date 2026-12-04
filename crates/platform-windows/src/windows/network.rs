@@ -62,13 +62,11 @@ pub struct NetworkDevice {
     pub is_directory: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct NetworkResult {
     pub code: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum NetworkAuthErrorKind {
     AccessDenied,
     LogonFailure,
@@ -79,7 +77,6 @@ pub enum NetworkAuthErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct NetworkAuthError {
     pub kind: NetworkAuthErrorKind,
     pub code: u32,
@@ -365,7 +362,6 @@ pub fn network_drive_to_unc(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-#[allow(dead_code)]
 pub fn connect_network_share(
     path: &Path,
     username: Option<&str>,
@@ -409,7 +405,6 @@ pub fn connect_network_share(
     Ok(NetworkResult { code })
 }
 
-#[allow(dead_code)]
 pub fn force_disconnect_network_share(path: &Path) -> Result<NetworkResult, NetworkAuthError> {
     disconnect_network_share_inner(path, true)
 }
@@ -597,7 +592,6 @@ fn known_folder_path(id: &GUID) -> io::Result<PathBuf> {
     let value = result.map_err(windows_error)?;
     Ok(take_shell_string(value).into())
 }
-#[allow(dead_code)]
 fn share_root(path: &Path) -> io::Result<PathBuf> {
     let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
     let separator = |unit: u16| unit == b'\\' as u16 || unit == b'/' as u16;
@@ -808,7 +802,6 @@ pub fn isolated_network_root(root: &Path, cancel: &AtomicBool) -> io::Result<Vec
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 pub fn isolated_connect_network_share(
     path: &Path,
     username: Option<&str>,

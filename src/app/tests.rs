@@ -4436,7 +4436,11 @@ fn issue_76_operation_window_closes_only_after_successful_rows_are_cleared() {
             )
             .unwrap();
         assert!(operation_rows(&app).is_empty());
-        assert_eq!(app.operations.prune_transient(Duration::ZERO), 1);
+        assert_eq!(
+            app.operations
+                .prune_transient_with_retained_cleanup(Duration::ZERO, Duration::ZERO),
+            1
+        );
         assert!(should_close_operation_window(&app));
     }
 }
@@ -4500,7 +4504,11 @@ fn issue_76_operation_window_keeps_active_and_attention_rows() {
         )
         .unwrap();
 
-    assert_eq!(app.operations.prune_transient(Duration::ZERO), 0);
+    assert_eq!(
+        app.operations
+            .prune_transient_with_retained_cleanup(Duration::ZERO, Duration::ZERO),
+        0
+    );
     assert!(!operation_rows(&app).is_empty());
     assert!(!should_close_operation_window(&app));
 }

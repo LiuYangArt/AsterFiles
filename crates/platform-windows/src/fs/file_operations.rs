@@ -2143,7 +2143,6 @@ pub fn fast_remove(
     Ok(report)
 }
 
-#[allow(dead_code)]
 pub fn clean_pending(
     path: &Path,
     cancel: &CancellationToken,

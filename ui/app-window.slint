@@ -87,20 +87,16 @@ export component AppWindow inherits Window {
     out property <color> insertion-indicator-color: VisualStyle.accent;
     in property <[ContextCommandRow]> context-commands;
     in property <[ContextCommandRow]> context-submenu-commands;
-    in property <[ContextCommandRow]> context-submenu-parent-commands;
     in-out property <string> context-search: "";
     in-out property <int> context-active-index: -1;
     in-out property <int> context-submenu-active-index: -1;
     in-out property <bool> context-submenu-open: false;
     in-out property <bool> context-submenu-loading: false;
-    in-out property <bool> context-submenu-parent-open: false;
     in-out property <length> context-submenu-anchor-y: 0px;
     in-out property <length> context-submenu-parent-anchor-y: 0px;
     in-out property <length> context-menu-content-height: 0px;
     in-out property <length> context-submenu-content-height: 0px;
-    in-out property <length> context-submenu-parent-content-height: 0px;
     in-out property <bool> context-shell-loading: false;
-    in-out property <int> context-shell-elapsed-ms: 0;
     in property <[OperationRow]> operations;
     in-out property <length> file-viewport-y: 0px;
     private property <length> list-viewport-y: 0px;
@@ -201,7 +197,6 @@ export component AppWindow inherits Window {
     in property <bool> can-navigate-up <=> navigation.can-navigate-up;
     in property <bool> can-refresh <=> navigation.can-refresh;
     in property <bool> can-close-tab <=> tab-bar.can-close-tab;
-    in property <bool> can-restore-tab: false;
     in property <int> selected-count: 0;
     in property <int> drop-hover-entry-id: -1;
     in property <int> sort-field: 0;
@@ -264,7 +259,6 @@ export component AppWindow inherits Window {
     callback toggle-network();
     callback refresh-network();
     callback navigate-breadcrumb <=> navigation.navigate-breadcrumb;
-    callback select-entry(int, bool, bool);
     callback clear-selection();
     callback begin-rectangle-selection(float, float, bool, bool);
     callback update-rectangle-selection(float, float);
@@ -375,8 +369,6 @@ export component AppWindow inherits Window {
     callback commit-rename <=> overlays.commit-rename;
     callback cancel-rename <=> overlays.cancel-rename;
     callback request-delete(bool);
-    callback cancel-operation(int);
-    callback retry-operation(int);
     callback open-operation-window();
     callback request-close <=> tab-bar.request-close;
     callback show-debug-window(int);

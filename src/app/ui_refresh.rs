@@ -591,7 +591,6 @@ fn project_tabs(ui: &AppWindow, app: &AppState, window: &WindowState) {
             .collect::<Vec<_>>(),
     )));
     ui.set_can_close_tab(window.tab_order.len() > 1);
-    ui.set_can_restore_tab(!window.closed_tabs.is_empty());
 }
 
 fn project_sidebar(ui: &AppWindow, app: &AppState, window_id: WindowId) {

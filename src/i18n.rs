@@ -49,12 +49,6 @@ ui_texts! {
     text_up: ("向上", "Up"),
     text_refresh: ("刷新", "Refresh"),
     text_home: ("主页", "Home"),
-    text_desktop: ("桌面", "Desktop"),
-    text_downloads: ("下载", "Downloads"),
-    text_documents: ("文档", "Documents"),
-    text_pictures: ("图片", "Pictures"),
-    text_music: ("音乐", "Music"),
-    text_videos: ("视频", "Videos"),
     text_quick_access: ("快速访问", "Quick access"),
     text_drives: ("磁盘", "Drives"),
     text_home_quick_access: ("快速访问", "Quick access"),
@@ -65,11 +59,6 @@ ui_texts! {
     text_network: ("网络", "Network"),
     text_network_discovery_loading: ("正在发现网络设备…", "Discovering network devices…"),
     text_network_discovery_empty: ("未发现网络设备", "No network devices found"),
-    text_network_discovery_error: ("网络设备发现失败", "Network discovery failed"),
-    text_name: ("名称", "Name"),
-    text_type: ("类型", "Type"),
-    text_modified: ("修改时间", "Modified"),
-    text_size: ("大小", "Size"),
     text_request_access: ("使用 Windows 请求访问权限", "Request access with Windows"),
     text_sign_in_network_location: ("登录网络位置", "Sign in to network location"),
     text_settings: ("设置", "Settings"),
@@ -131,7 +120,6 @@ ui_texts! {
     text_window_trace_detail: ("只记录窗口移动与缩放消息，不改变窗口行为。问题复现后关闭应用并把日志交给开发者。", "Records move and resize messages without changing window behavior. After reproducing the issue, close the app and send the log to the developer."),
     text_window_trace_start: ("开始记录", "Start recording"),
     text_window_trace_active: ("正在记录", "Recording"),
-    text_window_trace_path: ("日志位置", "Log location"),
     text_loading: ("正在加载…", "Loading…"),
     text_empty_folder: ("此文件夹为空", "This folder is empty"),
     text_no_search_results: ("没有搜索结果", "No search results"),
@@ -157,14 +145,11 @@ ui_texts! {
     text_context_empty: ("没有匹配的命令", "No matching commands"),
     text_file_operations: ("文件操作", "File operations"),
     text_task_count: ("个任务", "tasks"),
-    text_cancel_operation: ("取消", "Cancel"),
-    text_retry_operation: ("重试", "Retry"),
     text_everything: ("Everything", "Everything"),
     text_libraries: ("库", "库"),
     text_parent_path: ("父目录", "父目录"),
 }
 
-#[allow(dead_code)]
 impl Texts {
     pub fn new(language: Language) -> Self {
         Self { language }

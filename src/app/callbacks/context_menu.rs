@@ -454,7 +454,6 @@ fn project_webdav_context_menu(
     ui.set_context_search("".into());
     ui.set_context_shell_loading(false);
     ui.set_context_submenu_open(false);
-    ui.set_context_submenu_parent_open(false);
     ui.set_context_submenu_loading(false);
     project_filtered_context_menu(ui, quick_menu, "");
     ui.set_context_menu_open(true);
@@ -488,10 +487,8 @@ pub(super) fn wire_interaction(
                 menu.active_submenu_request = menu.active_submenu_request.wrapping_add(1).max(1);
             }
             ui.set_context_submenu_open(false);
-            ui.set_context_submenu_parent_open(false);
             ui.set_context_submenu_loading(false);
             ui.set_context_submenu_content_height(0.0);
-            ui.set_context_submenu_parent_content_height(0.0);
             project_filtered_context_menu(&ui, &quick_menu_for_filter, query.as_str());
         }
     });
@@ -610,7 +607,6 @@ pub(super) fn wire_interaction(
                     menu.submenu_rows = rows.clone();
                 }
                 ui.set_context_submenu_open(true);
-                ui.set_context_submenu_parent_open(false);
                 ui.set_context_submenu_loading(ui.get_context_shell_loading());
                 ui.set_context_submenu_active_index(0);
                 ui.set_context_submenu_content_height(context_menu_content_height(&rows));
@@ -626,7 +622,6 @@ pub(super) fn wire_interaction(
         });
         if let Some(rows) = built_in {
             ui.set_context_submenu_open(true);
-            ui.set_context_submenu_parent_open(false);
             ui.set_context_submenu_loading(false);
             ui.set_context_submenu_active_index(first_enabled_context_index(&rows));
             ui.set_context_submenu_content_height(context_menu_content_height(&rows));
@@ -680,16 +675,6 @@ pub(super) fn wire_interaction(
         if encoded_index < 0 {
             ui.set_context_submenu_parent_anchor_y(ui.get_context_submenu_anchor_y());
             ui.set_context_submenu_anchor_y(0.0);
-            let parent_rows = quick_menu_for_submenu
-                .lock()
-                .ok()
-                .and_then(|menu| menu.submenu_history.last().map(|(_, rows)| rows.clone()))
-                .unwrap_or_default();
-            ui.set_context_submenu_parent_content_height(context_menu_content_height(&parent_rows));
-            ui.set_context_submenu_parent_commands(ModelRc::new(VecModel::from(parent_rows)));
-            ui.set_context_submenu_parent_open(true);
-        } else {
-            ui.set_context_submenu_parent_open(false);
         }
         if let Some(rows) = preloaded {
             eprintln!(
@@ -790,17 +775,13 @@ pub(super) fn wire_interaction(
                         });
                     }
                 }
-                ui.set_context_submenu_parent_open(false);
-                ui.set_context_submenu_parent_content_height(0.0);
                 ui.set_context_submenu_anchor_y(ui.get_context_submenu_parent_anchor_y());
                 ui.set_context_submenu_active_index(first_enabled_context_index(&rows));
                 ui.set_context_submenu_content_height(context_menu_content_height(&rows));
                 ui.set_context_submenu_commands(ModelRc::new(VecModel::from(rows)));
             } else {
                 ui.set_context_submenu_open(false);
-                ui.set_context_submenu_parent_open(false);
                 ui.set_context_submenu_content_height(0.0);
-                ui.set_context_submenu_parent_content_height(0.0);
             }
         }
     });

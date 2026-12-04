@@ -26,7 +26,6 @@ pub struct WebDavConnection {
     pub username: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkTarget {
     WindowsPath(PathBuf),
@@ -67,7 +66,6 @@ impl NetworkExecutionKey {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkLocationCatalogError {
     EmptyName,
@@ -77,7 +75,6 @@ pub enum NetworkLocationCatalogError {
     DuplicateTarget,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NetworkLocationCatalog {
     locations: Vec<NetworkLocation>,
@@ -353,7 +350,6 @@ pub fn is_unc_path(path: &Path) -> bool {
         && units[2] != b'?' as u16
 }
 
-#[allow(dead_code)]
 pub fn unc_host_key(path: &Path) -> Option<String> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
@@ -530,14 +526,12 @@ impl DiscoveryCoordinator {
         self.pending_devices.clear();
         true
     }
-    #[allow(dead_code)]
     pub fn generation(&self) -> DiscoveryRequestId {
         self.generation
     }
     pub fn state(&self) -> DiscoveryState {
         self.state
     }
-    #[allow(dead_code)]
     pub fn error(&self) -> Option<NetworkErrorKind> {
         self.error
     }

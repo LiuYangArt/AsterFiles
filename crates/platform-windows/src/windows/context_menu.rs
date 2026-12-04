@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
@@ -588,6 +586,7 @@ impl ClassicMenuSession {
         })
     }
 
+    #[cfg(test)]
     pub fn for_background_with_owner(
         folder: &Path,
         include_extended_verbs: bool,
@@ -796,14 +795,6 @@ impl ClassicMenuSession {
         }
         Ok(Vec::new())
     }
-    fn submenu_verb(&self, token: ShellMenuSubmenuToken) -> Option<String> {
-        let index = token
-            .checked_sub(1)
-            .and_then(|value| usize::try_from(value).ok())?;
-        let registration = *self.submenus.get(index)?;
-        let position = submenu_position(registration.parent, registration.menu).ok()?;
-        menu_item_verb(registration.parent, position, self)
-    }
 
     fn invoke_command(
         &self,
@@ -915,26 +906,6 @@ impl ClassicMenuSession {
         self.context_menu2 = None;
         self.context_menu = None;
     }
-}
-
-fn menu_item_verb(parent: HMENU, position: u32, session: &ClassicMenuSession) -> Option<String> {
-    let mut info = MENUITEMINFOW {
-        cbSize: size_of::<MENUITEMINFOW>() as u32,
-        fMask: MIIM_ID,
-        ..Default::default()
-    };
-    // SAFETY: parent belongs to the live session; info has the required cbSize and writable output
-    // storage.
-    unsafe { GetMenuItemInfoW(parent, position, true, &mut info) }.ok()?;
-    (FIRST_COMMAND_ID..=LAST_COMMAND_ID)
-        .contains(&info.wID)
-        .then_some(info.wID)
-        .and_then(|id| {
-            session
-                .context_menu
-                .as_ref()
-                .and_then(|menu| command_verb(menu, id))
-        })
 }
 
 fn powershell_background_items(
