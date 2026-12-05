@@ -276,7 +276,8 @@ class VerifyTests(unittest.TestCase):
                     self.assertEqual(
                         commands["test"],
                         ["cargo", "test", "--workspace", "--locked", "--"]
-                        + [argument for _, test in profiles for argument in ("--skip", test)],
+                        + [argument for _, test in profiles for argument in ("--skip", test)]
+                        + [argument for test in verify.LIVE_SHELL_TESTS for argument in ("--skip", test)],
                     )
                     names = [name for name, _ in steps]
                     previous = "test"
@@ -290,6 +291,31 @@ class VerifyTests(unittest.TestCase):
                         self.assertLess(names.index(previous), names.index(name))
                         self.assertLess(names.index(name), names.index("debug"))
                         previous = name
+
+    def test_live_shell_tests_run_only_in_ci_or_on_request(self) -> None:
+        self.assertEqual(len(verify.LIVE_SHELL_TESTS), 3)
+        self.assertFalse(verify.live_shell_enabled(False, {}))
+        self.assertFalse(verify.live_shell_enabled(False, {"GITHUB_ACTIONS": "false"}))
+        self.assertTrue(verify.live_shell_enabled(False, {"GITHUB_ACTIONS": "true"}))
+        self.assertTrue(verify.live_shell_enabled(True, {}))
+        self.assertTrue(verify.parse_args(["--quick", "--live-shell"]).live_shell)
+        for quick in (True, False):
+            local = dict(verify.validation_steps(quick, False))
+            self.assertNotIn("live-shell-tests", local)
+            ci = verify.validation_steps(quick, False, live_shell=True)
+            names = [name for name, _ in ci]
+            commands = dict(ci)
+            self.assertEqual(
+                commands["live-shell-tests"],
+                ["cargo", "test", "--locked", "-p", "asterfiles-platform-windows", "--lib",
+                 "--", "--exact", "--test-threads=1", *verify.LIVE_SHELL_TESTS],
+            )
+            for test in verify.LIVE_SHELL_TESTS:
+                self.assertEqual(commands["test"][commands["test"].index(test) - 1], "--skip")
+            self.assertLess(names.index("test"), names.index("live-shell-tests"))
+            self.assertLess(names.index("live-shell-tests"), names.index("debug"))
+            self.assertEqual("agent-shell-launcher" in names, not quick)
+            self.assertNotIn("agent-shell-launcher", local)
 
     def test_profile_failure_stops_build_and_scenarios(self) -> None:
         for failed_profile in ("large-directory-profile", "icons-profile", "resize-profile", "selection-profile"):

@@ -192,7 +192,7 @@ fn webdav_client_lists_before_the_body_ends_and_keeps_partial_failures() {
         }
         write!(
             stream,
-            "HTTP/1.1 207 Multi-Status\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"
         )
         .unwrap();
         write_chunk(&mut stream, &body);
@@ -233,7 +233,7 @@ fn webdav_client_lists_before_the_body_ends_and_keeps_partial_failures() {
         );
         write!(
             stream,
-            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
             xml.len()
         )
         .unwrap();
@@ -299,7 +299,7 @@ fn webdav_client_cancels_a_hung_listing_and_backpressure_within_three_seconds() 
         );
         write!(
             stream,
-            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
             xml.len()
         )
         .unwrap();
@@ -346,7 +346,11 @@ fn webdav_client_reports_http_errors_and_broken_xml_without_a_full_success() {
         (500, "500 Server Error", Failure::Server(500)),
     ] {
         let (port, _server) = serve(move |_request, mut stream| {
-            write!(stream, "HTTP/1.1 {line}\r\nContent-Length: 0\r\n\r\n").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {line}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
         });
         let result = list_children(
             &endpoint(port),
@@ -361,7 +365,7 @@ fn webdav_client_reports_http_errors_and_broken_xml_without_a_full_success() {
         let xml = br#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/mount/a</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><broken"#;
         write!(
             stream,
-            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
             xml.len()
         )
         .unwrap();
@@ -397,7 +401,7 @@ fn webdav_download_strips_authorization_on_cross_origin_redirects() {
         let body = b"known-bytes";
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
         .unwrap();
@@ -410,7 +414,7 @@ fn webdav_download_strips_authorization_on_cross_origin_redirects() {
             .push(request.headers.get("authorization").cloned());
         write!(
             stream,
-            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{direct_port}/file?sig=secret-token\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:{direct_port}/file?sig=secret-token\r\nContent-Length: 0\r\n\r\n"
         )
         .unwrap();
     });
@@ -441,7 +445,7 @@ fn webdav_download_rejects_loops_expired_links_conflicts_and_bad_names() {
     let (port, _server) = serve(|request, mut stream| {
         write!(
             stream,
-            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
             request.path
         )
         .unwrap();
@@ -467,14 +471,14 @@ fn webdav_download_rejects_loops_expired_links_conflicts_and_bad_names() {
         let _ = read_request(&stream);
         write!(
             stream,
-            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
         )
         .unwrap();
     });
     let (port, _server) = serve(move |_request, mut stream| {
         write!(
             stream,
-            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{direct_port}/expired\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:{direct_port}/expired\r\nContent-Length: 0\r\n\r\n"
         )
         .unwrap();
     });
@@ -521,7 +525,7 @@ fn webdav_large_listing_reports_time_and_memory() {
     let (port, _server) = serve(move |_request, mut stream| {
         write!(
             stream,
-            "HTTP/1.1 207 Multi-Status\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"
         )
         .unwrap();
         let mut first = String::from(r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">"#);
@@ -597,7 +601,7 @@ fn webdav_directory_download_writes_children_and_leaves_other_files() {
             );
             write!(
                 stream,
-                "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -605,7 +609,7 @@ fn webdav_directory_download_writes_children_and_leaves_other_files() {
             let body = b"tree-bytes";
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 body.len()
             )
             .unwrap();
@@ -749,7 +753,7 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                     );
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+                        "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
                         xml.len()
                     );
                 } else if let Some(actual_path) = guard.find_dir(&canonical) {
@@ -761,13 +765,13 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                     );
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{xml}",
+                        "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
                         xml.len()
                     );
                 } else {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 }
             }
@@ -775,7 +779,7 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                 if guard.find_dir(&canonical).is_some() || guard.find_file(&canonical).is_some() {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 } else {
                     let parent = ResourcePath::parse_root(&canonical)
@@ -784,38 +788,46 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                         .map(|p| p.canonical())
                         .unwrap_or_else(|| "/".to_owned());
                     if guard.find_dir(&parent).is_none() {
-                        let _ =
-                            write!(stream, "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n");
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        );
                     } else {
                         guard.dirs.insert(canonical);
-                        let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        );
                     }
                 }
             }
             "PUT" => {
                 guard.files.insert(canonical, request.body);
-                let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                );
             }
             "MOVE" | "COPY" => {
                 let is_copy = request.method == "COPY";
                 if is_copy && guard.reject_copy {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                     return;
                 }
                 if !is_copy && guard.reject_move {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                     return;
                 }
                 let Some(dest_raw) = request.headers.get("destination").cloned() else {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                     return;
                 };
@@ -840,7 +852,7 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                 if dest_exists && !overwrite && !same_ci {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 412 Precondition Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                     return;
                 }
@@ -857,7 +869,10 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                         guard.files.remove(&actual_dest);
                     }
                     guard.files.insert(dest, bytes);
-                    let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    );
                 } else if let Some(actual_src) = guard.find_dir(&canonical).cloned() {
                     let prefix = format!("{actual_src}/");
                     let moved_dirs = guard
@@ -888,11 +903,14 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                         let suffix = f.strip_prefix(&actual_src).unwrap_or("");
                         guard.files.insert(format!("{dest}{suffix}"), b);
                     }
-                    let _ = write!(stream, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    );
                 } else {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 }
             }
@@ -900,7 +918,7 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                 if guard.reject_delete_temp && canonical.contains(".asterfiles-upload-") {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                     return;
                 }
@@ -911,7 +929,7 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                     guard.files.remove(&actual);
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 } else if let Some(actual) = guard.find_dir(&canonical).cloned() {
                     let prefix = format!("{actual}/");
@@ -921,19 +939,19 @@ fn start_mock_dav(state: Arc<Mutex<MockDavState>>) -> (u16, Server) {
                     guard.files.retain(|f, _| !f.starts_with(&prefix));
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 } else {
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                     );
                 }
             }
             _ => {
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                 );
             }
         }
@@ -1292,7 +1310,7 @@ fn webdav_tree_upload_handles_conflicts_and_rejects_cross_origin_write_redirect(
     let (redir_port, _redir_server) = serve(|_req, mut stream| {
         let _ = write!(
             stream,
-            "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://evil.example/dav/mount/evil\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/1.1 307 Temporary Redirect\r\nConnection: close\r\nLocation: https://evil.example/dav/mount/evil\r\nContent-Length: 0\r\n\r\n"
         );
     });
     let redir_ep = endpoint(redir_port);

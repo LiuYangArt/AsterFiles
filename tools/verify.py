@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,6 +39,13 @@ PERFORMANCE_PROFILES = [
         "selection-profile",
         "app::selection_scale_tests::issue_161_large_directory_selection_patches_rows_without_quadratic_lookups",
     ),
+]
+# These register a fake window with the running explorer.exe, so a stale local Explorer
+# fails them regardless of the change under test (#197). CI runners start a fresh Explorer.
+LIVE_SHELL_TESTS = [
+    "windows::shell_select_trap::tests::issue_118_shell_windows_select_item_from_shopenfolderandselectitems",
+    "windows::shell_select_trap::tests::issue_122_shell_select_with_folder_and_child_returns_promptly",
+    "windows::shell_select_trap::tests::issue_122_known_folder_shell_select_with_independent_caller_returns_promptly",
 ]
 
 SCENARIOS = [
@@ -152,6 +160,11 @@ def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
         "--no-reuse",
         action="store_true",
         help="Do not reuse a successful full Debug validation for Release.",
+    )
+    parser.add_argument(
+        "--live-shell",
+        action="store_true",
+        help="Also run tests that depend on the running Windows Explorer (default in CI).",
     )
     parser.add_argument(
         "--skip-process-check",
@@ -332,10 +345,19 @@ def scenario_steps() -> list[tuple[str, list[str]]]:
     ]
 
 
-def validation_steps(quick: bool, include_release: bool) -> list[tuple[str, list[str]]]:
+def live_shell_enabled(requested: bool, environment: dict[str, str] | None = None) -> bool:
+    environment = os.environ if environment is None else environment
+    return requested or environment.get("GITHUB_ACTIONS") == "true"
+
+
+def validation_steps(
+    quick: bool, include_release: bool, live_shell: bool = False
+) -> list[tuple[str, list[str]]]:
     # Keep wall-clock measurements out of the parallel functional suite (#184, #193).
     functional_test = ["cargo", "test", "--workspace", "--locked", "--"]
     for _, test in PERFORMANCE_PROFILES:
+        functional_test.extend(["--skip", test])
+    for test in LIVE_SHELL_TESTS:
         functional_test.extend(["--skip", test])
     steps = [
         (
@@ -384,13 +406,23 @@ def validation_steps(quick: bool, include_release: bool) -> list[tuple[str, list
                 test, "--", "--exact", "--nocapture", "--test-threads=1",
             ],
         ))
+    if live_shell:
+        steps.append((
+            "live-shell-tests",
+            [
+                "cargo", "test", "--locked", "-p", "asterfiles-platform-windows", "--lib",
+                "--", "--exact", "--test-threads=1", *LIVE_SHELL_TESTS,
+            ],
+        ))
     steps.append(("debug", ["cargo", "build", "--locked"]))
     if not quick:
         steps.extend(scenario_steps())
-        steps.append((
-            "agent-shell-launcher",
-            [str(DEBUG), "--agent-shell-launch-probe", str(STATE_DIR / "shell-launcher" / "state.json")],
-        ))
+        if live_shell:
+            # Shares the live Explorer ShellWindows dependency of LIVE_SHELL_TESTS (#197).
+            steps.append((
+                "agent-shell-launcher",
+                [str(DEBUG), "--agent-shell-launch-probe", str(STATE_DIR / "shell-launcher" / "state.json")],
+            ))
     if include_release:
         steps.append(("release", ["cargo", "build", "--release", "--locked"]))
     return steps
@@ -512,7 +544,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         results.extend(execute_steps([("release", ["cargo", "build", "--release", "--locked"])], False))
     else:
         results = execute_steps(
-            validation_steps(args.quick, args.release),
+            validation_steps(args.quick, args.release, live_shell_enabled(args.live_shell)),
             args.keep_going,
         )
 

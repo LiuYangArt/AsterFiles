@@ -6,12 +6,13 @@
 
 ```powershell
 python tools/verify.py --quick   # 小改动：缓存准备、脚本测试、架构门禁、格式、Clippy、测试、性能基线、Debug 构建
-python tools/verify.py           # 完整 Debug：额外复用同一 Debug 程序跑完 20 个无界面场景与启动探针
+python tools/verify.py           # 完整 Debug：额外复用同一 Debug 程序跑完 20 个无界面场景（CI 另跑启动探针）
 python tools/verify.py --release # 收尾：若工作树指纹未变则复用完整验证，再构建本地 Release
 ```
 
 - 启动前只关闭路径位于本仓库 `target/debug` 或 `target/release` 的 `asterfiles.exe`。
 - 默认首个失败即停（后续步骤标为 `skipped`）；集中诊断多个独立失败时加 `--keep-going`，强制重跑加 `--no-reuse`。
+- 依赖本机正在运行的 explorer.exe 的 Shell 选择测试（`LIVE_SHELL_TESTS`）与启动探针 `agent-shell-launcher` 本地默认跳过，避免本机资源管理器状态异常阻塞收尾；CI（`GITHUB_ACTIONS=true`）照常运行（测试为独立步骤 `live-shell-tests`），本地需要时加 `--live-shell`。
 - 终端输出 JSON Lines；汇总在 `artifacts/verify/summary.json`，日志在 `artifacts/logs/verify-*.log`，状态导出在 `artifacts/state/`，性能报告在 `artifacts/perf/`。失败时先读 `summary.json` 定位首个失败步骤，再看对应日志。
 - Debug 构建的设置页内置“开发工具 / UI 陈列室”，可独立预览进度、删除、冲突与退出确认弹窗（纯演示数据，不改真实文件；Release 不包含）。
 
