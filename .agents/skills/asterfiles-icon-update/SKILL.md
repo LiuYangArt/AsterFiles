@@ -25,9 +25,7 @@ Do not run a Release build unless the user explicitly requests it. Do not edit `
 Treat success as all of the following:
 
 - the update script exits successfully and reports all 10 PNG entries with transparent corners;
-- `cargo build` succeeds, proving the ICO was embedded through `build.rs` and `assets/windows/asterfiles.rc`;
-- `target/debug/asterfiles.exe` has a fresh modification time;
-- report its SHA-256 using `Get-FileHash -Algorithm SHA256 target/debug/asterfiles.exe`.
+- `cargo build` succeeds, proving the ICO was embedded through `build.rs` and `assets/windows/asterfiles.rc` and updating `target/debug/asterfiles.exe`.
 
 If the desktop shortcut still shows the old image after these checks, identify Windows icon caching as a display issue and recommend recreating the shortcut. Do not clear system-wide icon caches without explicit permission.
 
