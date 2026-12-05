@@ -1748,11 +1748,19 @@ mod tests {
         assert_eq!(String::from_utf16(&u).unwrap(), "中文 😀")
     }
     #[test]
+    #[ignore = "requires running Everything 1.5a"]
     fn live_search_and_folder_size() {
         let p = PathBuf::from(r"C:\Program Files\Everything 1.5a\Everything64.exe");
-        if !p.is_file() {
-            return;
-        }
+        assert!(
+            p.is_file(),
+            "Everything 1.5a executable missing: {}",
+            p.display()
+        );
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root")
+            .to_path_buf();
         let c = EverythingClient::new(PlatformEverythingConfig {
             executable_path: p.clone(),
             instance_name: "1.5a".into(),
@@ -1767,26 +1775,24 @@ mod tests {
             .unwrap();
 
         assert!(page.items.iter().any(|item| item.path == p));
-        let indexed_folder = Path::new(r"F:\CodeProjects\AsterFiles");
-        assert!(
-            indexed_folder.is_dir(),
-            "fixed F: validation sample is missing"
-        );
-        let folder_size = c
-            .folder_size(indexed_folder, Duration::from_secs(3))
-            .unwrap();
+        assert!(repo_root.is_dir(), "workspace root is missing");
+        let folder_size = c.folder_size(&repo_root, Duration::from_secs(3)).unwrap();
         assert!(
             matches!(folder_size, EverythingFolderSize::Indexed(size) if size > 0),
             "Everything3 folder-size IPC did not return an indexed positive size: {folder_size:?}"
         );
-        println!("everything3_sample=F:\\CodeProjects\\AsterFiles result={folder_size:?}");
+        println!(
+            "everything3_sample={} result={folder_size:?}",
+            repo_root.display()
+        );
         assert!(
-            c.folder_size(indexed_folder, Duration::from_secs(3))
-                .is_ok(),
+            c.folder_size(&repo_root, Duration::from_secs(3)).is_ok(),
             "the reusable Everything3 pipe failed on its second query"
         );
 
-        let empty = PathBuf::from(r"F:\CodeProjects\AsterFiles\artifacts\state")
+        let empty = repo_root
+            .join("artifacts")
+            .join("state")
             .join(format!("everything-empty-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1802,12 +1808,36 @@ mod tests {
         println!("everything3_empty_sample=temporary result={empty_size:?}");
     }
     #[test]
+    #[ignore = "requires running Everything 1.5a"]
     fn live_scoped_markdown_search_matches_the_indexed_docs_directory() {
         let executable = PathBuf::from(r"C:\Program Files\Everything 1.5a\Everything64.exe");
-        let docs = PathBuf::from(r"F:\CodeProjects\AsterFiles\docs");
-        if !executable.is_file() || !docs.is_dir() {
-            return;
+        assert!(
+            executable.is_file(),
+            "Everything 1.5a executable missing: {}",
+            executable.display()
+        );
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root")
+            .join("docs");
+        assert!(docs.is_dir(), "docs directory missing: {}", docs.display());
+        let mut expected_md_count = 0_u32;
+        let mut pending = vec![docs.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "md") {
+                    expected_md_count += 1;
+                }
+            }
         }
+        assert!(
+            expected_md_count > 0,
+            "docs directory has no markdown files"
+        );
         let client = EverythingClient::new(PlatformEverythingConfig {
             executable_path: executable,
             instance_name: "1.5a".into(),
@@ -1822,8 +1852,8 @@ mod tests {
                 )
                 .unwrap();
             assert!(
-                page.total >= 17,
-                "{query} returned only {} items",
+                page.total >= expected_md_count,
+                "{query} returned only {} items (expected at least {expected_md_count})",
                 page.total
             );
             assert!(!page.items.is_empty(), "{query} returned no first page");
@@ -1831,11 +1861,14 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "requires running Everything 1.5a"]
     fn live_status() {
         let p = PathBuf::from(r"C:\Program Files\Everything 1.5a\Everything64.exe");
-        if !p.is_file() {
-            return;
-        }
+        assert!(
+            p.is_file(),
+            "Everything 1.5a executable missing: {}",
+            p.display()
+        );
         let c = EverythingClient::new(PlatformEverythingConfig {
             executable_path: p,
             instance_name: "1.5a".into(),

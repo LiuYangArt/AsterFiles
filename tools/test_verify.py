@@ -65,6 +65,89 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
         self.assertEqual(len(report["violations"]), 2)
 
+    def test_source_boundaries_accept_clean_tree_and_marked_background_fs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src" / "app" / "callbacks").mkdir(parents=True)
+            (root / "ui").mkdir(parents=True)
+            (root / "src" / "app.rs").write_text(
+                "fn ok() { let _ = crate::fs::is_directory_work_path(p); }\n"
+                "fn bg(p: &std::path::Path) {\n"
+                "    // background-thread: spawned worker\n"
+                "    let _ = fs::read_dir(p);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "app" / "directory_loading.rs").write_text(
+                "#[cfg(test)]\nfn test_only() { use super::AppState; }\n"
+                "pub fn load() { let _ = super::library_loading::start; }\n"
+                "#[cfg(test)]\nmod tests { use super::*; }\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "app" / "callbacks" / "address.rs").write_text(
+                "fn f(p: &std::path::Path) -> bool {\n"
+                "    // background-thread: off UI thread\n"
+                "    let ok =\n"
+                "        p.is_dir();\n"
+                "    ok\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "ui" / "tab-bar.slint").write_text(
+                'export component TabBar { in property <string> label: "Tab"; }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(workspace_check.inspect_source_boundaries(root), [])
+
+    def test_source_boundaries_reject_worker_leaks_after_cfg_test_ui_fs_and_cjk_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src" / "app" / "callbacks").mkdir(parents=True)
+            (root / "ui").mkdir(parents=True)
+            # Item-level #[cfg(test)] must NOT mask non-test code that follows it.
+            (root / "src" / "app" / "directory_loading.rs").write_text(
+                "#[cfg(test)]\nfn helper() { let _ = slint::SharedString::new(); }\n"
+                "fn prod() {\n"
+                "    let _ = super::AppState;\n"
+                "    let _ = crate::app::AppState;\n"
+                "    let _ = slint::SharedString::new();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "app.rs").write_text(
+                "fn bad_ui_fs(p: &std::path::Path) {\n"
+                "    let _ = std::fs::create_dir_all(p);\n"
+                "    let _ = fs::read_dir(p);\n"
+                "    let _ = File::open(p);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "app" / "callbacks" / "tabs.rs").write_text(
+                'fn f(p: &std::path::Path) -> bool { let _ = "新建标签"; p.is_dir() }\n',
+                encoding="utf-8",
+            )
+            (root / "ui" / "tab-bar.slint").write_text(
+                'export component TabBar { in property <string> label: "标签"; }\n',
+                encoding="utf-8",
+            )
+            # Baseline file with fewer CJK literals than frozen baseline must fail to tighten it.
+            (root / "ui" / "action-controls.slint").write_text(
+                'export component CloseButton { in property <string> label: "Close"; }\n',
+                encoding="utf-8",
+            )
+            violations = workspace_check.inspect_source_boundaries(root)
+            self.assertEqual(len(violations), 10)
+            joined = "\n".join(violations)
+            self.assertIn("directory_loading.rs:4", joined)
+            self.assertIn("directory_loading.rs:5", joined)
+            self.assertIn("directory_loading.rs:6", joined)
+            self.assertIn("src/app.rs:2", joined)
+            self.assertIn("src/app.rs:3", joined)
+            self.assertIn("src/app.rs:4", joined)
+            self.assertIn("tabs.rs", joined)
+            self.assertIn("tab-bar.slint", joined)
+            self.assertIn("lower SLINT_CJK_BASELINES", joined)
+
 
 class VerifyTests(unittest.TestCase):
     def test_real_failure_writes_log_summary_and_returns_nonzero(self) -> None:
@@ -92,6 +175,18 @@ class VerifyTests(unittest.TestCase):
                 result = verify.run_step("missing", [str(root / "missing.exe")])
             self.assertEqual(result["status"], "failed")
             self.assertIn("Unable to start", Path(result["log"]).read_text(encoding="utf-8"))
+
+    def test_missing_pester_failure_appends_install_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(verify, "LOG_DIR", root), patch.object(verify, "emit"):
+                result = verify.run_step(
+                    "publish-tests",
+                    [verify.sys.executable, "-c", "print('Module Pester not found'); raise SystemExit(1)"],
+                )
+            self.assertEqual(result["status"], "failed")
+            log_text = Path(result["log"]).read_text(encoding="utf-8")
+            self.assertIn("Install-Module Pester -RequiredVersion 4.10.1", log_text)
 
     def test_setup_failure_writes_summary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

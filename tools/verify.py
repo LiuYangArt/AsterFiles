@@ -274,6 +274,14 @@ def run_step(name: str, command: list[str]) -> dict[str, object]:
         except OSError as error:
             log.write(f"Unable to start {command[0]}: {error}\n")
             exit_code = 1
+    if exit_code != 0 and name in {"publish-tests", "finish-issue-tests"}:
+        content = log_path.read_text(encoding="utf-8", errors="replace")
+        if "pester" in content.lower() and "Install-Module Pester" not in content:
+            with log_path.open("a", encoding="utf-8", newline="") as log:
+                log.write(
+                    "\nHint: Install Pester 4.10.1 with: "
+                    "Install-Module Pester -RequiredVersion 4.10.1 -Scope CurrentUser -Force -SkipPublisherCheck\n"
+                )
     result = {
         "name": name,
         "command": command,

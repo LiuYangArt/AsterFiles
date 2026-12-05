@@ -12178,8 +12178,10 @@ fn prepare_drop_operation(
         return Err("快速访问固定不能进入文件任务".to_owned());
     };
     let target = platform::windows::network::network_drive_to_unc(&target).unwrap_or(target);
+    // background-thread: prepare_drop_operation runs inside thread::spawn
     let target_metadata =
         std::fs::metadata(&target).map_err(|error| format!("拖放目标不可用：{error}"))?;
+    // background-thread: reads metadata field already fetched off UI thread
     if !target_metadata.is_dir() {
         return Err("拖放目标不是文件夹".to_owned());
     }
@@ -12194,6 +12196,7 @@ fn prepare_drop_operation(
     let mut items = Vec::with_capacity(intent.paths.len());
     for source in intent.paths {
         let source = platform::windows::network::network_drive_to_unc(&source).unwrap_or(source);
+        // background-thread: prepare_drop_operation runs inside thread::spawn
         let metadata = std::fs::symlink_metadata(&source)
             .map_err(|error| format!("拖放来源不可用：{error}"))?;
         let _ = metadata.file_type();
@@ -12228,6 +12231,7 @@ fn prepare_drop_operation(
                     name.push(format!(" ({index})"));
                     let mut candidate = target.join(name);
                     candidate.set_extension("lnk");
+                    // background-thread: prepare_drop_operation runs inside thread::spawn
                     if !reserved.contains(&candidate) && !candidate.exists() {
                         destination = candidate;
                         break;
@@ -12524,12 +12528,6 @@ fn wire_confirmation_windows(
             return;
         }
         let path = platform::windows::window_trace::default_path();
-        if let Some(parent) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            ui.set_window_trace_status(error.to_string().into());
-            return;
-        }
         match platform::windows::window_trace::install(native_window_handle(&ui), &path) {
             Ok(()) => {
                 ui.set_window_trace_active(true);
@@ -16287,6 +16285,27 @@ fn search_grouped_page(
     limit: u32,
     timeout: Duration,
 ) -> Result<GroupedSearchPage, platform::windows::everything::EverythingError> {
+    search_grouped_page_with(scope, query, sort, offset, limit, |request| {
+        client.search(request, timeout)
+    })
+}
+
+fn search_grouped_page_with<F>(
+    scope: (Option<PathBuf>, bool),
+    query: String,
+    sort: platform::windows::everything::EverythingSort,
+    offset: u32,
+    limit: u32,
+    mut search: F,
+) -> Result<GroupedSearchPage, platform::windows::everything::EverythingError>
+where
+    F: FnMut(
+        &platform::windows::everything::EverythingSearchRequest,
+    ) -> Result<
+        platform::windows::everything::EverythingSearchPage,
+        platform::windows::everything::EverythingError,
+    >,
+{
     use platform::windows::everything::{EverythingItemKind, EverythingSearchRequest};
     let (scope, recursive) = scope;
 
@@ -16296,7 +16315,7 @@ fn search_grouped_page(
     files.sort = sort;
     files.offset = offset;
     files.max_results = limit;
-    let file_page = client.search(&files, timeout)?;
+    let file_page = search(&files)?;
     let file_offset_valid = file_page.offset == files.offset;
 
     let mut folders = EverythingSearchRequest::new(query, scope);
@@ -16305,7 +16324,7 @@ fn search_grouped_page(
     folders.sort = sort;
     folders.offset = offset.saturating_sub(file_page.total);
     folders.max_results = limit.saturating_sub(file_page.items.len() as u32);
-    let folder_page = client.search(&folders, timeout)?;
+    let folder_page = search(&folders)?;
     let folder_offset_valid = folder_page.offset == folders.offset;
 
     let total = file_page.total.saturating_add(folder_page.total);
@@ -16664,6 +16683,7 @@ fn spawn_everything_worker(
                 EverythingRequest::Discover(generation) => {
                     let installations = platform::windows::everything::EverythingClient::discover();
                     let usable = |item: &&platform::windows::everything::EverythingInstallation| {
+                        // background-thread: Everything worker thread validates discovered executable
                         item.executable_path.is_file()
                     };
                     let installation = installations

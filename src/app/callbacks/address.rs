@@ -57,6 +57,7 @@ pub(super) fn wire_path(ui: &AppWindow, state: &WindowSessions, workers: &Worker
         thread::spawn(move || {
             let target =
                 platform::windows::network::network_drive_to_unc(&target).unwrap_or(target);
+            // background-thread: spawned worker validates candidate path off UI thread
             let directory =
                 (crate::network::is_unc_path(&target) || target.is_dir()).then_some(target);
             let _ = weak.upgrade_in_event_loop(move |ui| {

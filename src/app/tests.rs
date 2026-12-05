@@ -6560,38 +6560,140 @@ fn directory_view_modes_are_shared_by_raw_path_without_touching_requests() {
 
 #[test]
 fn grouped_search_page_matches_everything_files_first_setting() {
-    let executable = PathBuf::from(r"C:\Program Files\Everything 1.5a\Everything64.exe");
-    if !executable.is_file() {
-        return;
-    }
-    let client = crate::platform::windows::everything::EverythingClient::new(
-        crate::platform::windows::everything::PlatformEverythingConfig {
-            executable_path: executable,
-            instance_name: "1.5a".into(),
-            allow_start: false,
-        },
-    )
-    .unwrap();
-    let GroupedSearchPage {
-        items,
-        total,
-        file_total,
-        response_offsets_valid,
-    } = search_grouped_page(
-        &client,
+    use crate::platform::windows::everything::{
+        EverythingError, EverythingItemKind, EverythingSearchItem, EverythingSearchPage,
+        EverythingSearchRequest, EverythingSort,
+    };
+
+    let make_item = |name: &str, is_directory: bool| EverythingSearchItem {
+        path: PathBuf::from(format!(r"C:\Workspace\{name}")),
+        name: std::ffi::OsString::from(name),
+        parent: PathBuf::from(r"C:\Workspace"),
+        size: (!is_directory).then_some(42),
+        created: None,
+        modified: None,
+        is_directory,
+        icon_requires_path: false,
+        name_highlights: Vec::new(),
+    };
+    let all_files = vec![
+        make_item("a.md", false),
+        make_item("b.md", false),
+        make_item("c.md", false),
+    ];
+    let all_folders = vec![
+        make_item("dir-a.md", true),
+        make_item("dir-b.md", true),
+        make_item("dir-c.md", true),
+    ];
+
+    let query_mock = |requests: &mut Vec<EverythingSearchRequest>,
+                      request: &EverythingSearchRequest,
+                      offset_override: Option<u32>| {
+        requests.push(request.clone());
+        let source = match request.item_kind {
+            EverythingItemKind::Files => &all_files,
+            EverythingItemKind::Folders => &all_folders,
+            _ => unreachable!("grouped search splits files and folders"),
+        };
+        let start = request.offset as usize;
+        let count = request.max_results as usize;
+        let items = source.iter().skip(start).take(count).cloned().collect();
+        Ok(EverythingSearchPage {
+            total: source.len() as u32,
+            offset: offset_override.unwrap_or(request.offset),
+            items,
+        })
+    };
+
+    // 1. Files-only page: folders are queried for total with max_results == 0.
+    let mut requests = Vec::new();
+    let page = search_grouped_page_with(
         (None, true),
         ".md".into(),
-        crate::platform::windows::everything::EverythingSort::NameAscending,
+        EverythingSort::NameAscending,
         0,
-        30,
-        Duration::from_secs(3),
+        3,
+        |request| query_mock(&mut requests, request, None),
     )
     .unwrap();
-    assert!(response_offsets_valid);
-    assert_eq!(items.len(), 30);
-    assert!(total > items.len() as u32);
-    assert!(file_total <= total);
-    assert!(items.iter().all(|item| !item.is_directory));
+    assert!(page.response_offsets_valid);
+    assert_eq!(page.total, 6);
+    assert_eq!(page.file_total, 3);
+    assert_eq!(page.items.len(), 3);
+    assert!(page.items.iter().all(|item| !item.is_directory));
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].item_kind, EverythingItemKind::Files);
+    assert_eq!(requests[1].item_kind, EverythingItemKind::Folders);
+    assert_eq!(requests[1].offset, 0);
+    assert_eq!(requests[1].max_results, 0);
+
+    // 2. Boundary-crossing page: remaining files followed by folders from offset 0.
+    requests.clear();
+    let page = search_grouped_page_with(
+        (Some(PathBuf::from(r"C:\Workspace")), false),
+        ".md".into(),
+        EverythingSort::NameAscending,
+        2,
+        4,
+        |request| query_mock(&mut requests, request, None),
+    )
+    .unwrap();
+    assert!(page.response_offsets_valid);
+    assert_eq!(page.total, 6);
+    assert_eq!(page.file_total, 3);
+    let names: Vec<String> = page
+        .items
+        .iter()
+        .map(|item| item.name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["c.md", "dir-a.md", "dir-b.md", "dir-c.md"]);
+    assert_eq!(requests[1].offset, 0);
+    assert_eq!(requests[1].max_results, 3);
+    assert!(!requests[0].recursive);
+
+    // 3. Folders-only page when offset >= file_total.
+    requests.clear();
+    let page = search_grouped_page_with(
+        (None, true),
+        ".md".into(),
+        EverythingSort::NameAscending,
+        4,
+        2,
+        |request| query_mock(&mut requests, request, None),
+    )
+    .unwrap();
+    assert!(page.response_offsets_valid);
+    let names: Vec<String> = page
+        .items
+        .iter()
+        .map(|item| item.name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["dir-b.md", "dir-c.md"]);
+    assert_eq!(requests[1].offset, 1);
+
+    // 4. Mismatched response offset marks response_offsets_valid false, and errors propagate.
+    let bad_offset = search_grouped_page_with(
+        (None, true),
+        ".md".into(),
+        EverythingSort::NameAscending,
+        1,
+        2,
+        |request| query_mock(&mut Vec::new(), request, Some(0)),
+    )
+    .unwrap();
+    assert!(!bad_offset.response_offsets_valid);
+
+    let err = search_grouped_page_with(
+        (None, true),
+        ".md".into(),
+        EverythingSort::NameAscending,
+        0,
+        2,
+        |_| Err(EverythingError::NotRunning("1.5a".into())),
+    )
+    .unwrap_err();
+    assert_eq!(err, EverythingError::NotRunning("1.5a".into()));
 }
 #[test]
 fn search_sort_state_is_independent_and_defaults_to_everything_session_direction() {
