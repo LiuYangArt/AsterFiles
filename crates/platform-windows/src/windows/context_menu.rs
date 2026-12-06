@@ -1,21 +1,20 @@
+use crate::windows::com::ComApartment;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
     io,
-    marker::PhantomData,
     mem::size_of,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
-    rc::Rc,
     sync::mpsc,
     thread,
     time::Duration,
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, RPC_E_CHANGED_MODE, WPARAM},
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::Com::CoTaskMemFree,
         UI::{
             Shell::{
                 CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX,
@@ -540,14 +539,14 @@ pub struct ClassicMenuSession {
     context_menu: Option<IContextMenu>,
     context_menu2: Option<IContextMenu2>,
     context_menu3: Option<IContextMenu3>,
-    com_initialized: bool,
     submenus: Vec<SubmenuRegistration>,
     open_with: OpenWithCommands,
     powershell_commands: HashMap<u32, PowerShellBackgroundCommand>,
     background: bool,
     working_directory: Option<PathBuf>,
     preloaded_submenus: std::collections::HashMap<ShellMenuSubmenuToken, Vec<ClassicMenuItem>>,
-    _thread_affinity: PhantomData<Rc<()>>,
+    // Dropped last so all COM interfaces release before CoUninitialize; also makes ClassicMenuSession !Send + !Sync.
+    _com: ComApartment,
 }
 
 #[derive(Clone, Copy)]
@@ -624,39 +623,12 @@ impl ClassicMenuSession {
         working_directory: Option<PathBuf>,
         create_context_menu: impl FnOnce() -> io::Result<IContextMenu>,
     ) -> io::Result<Self> {
-        // SAFETY: The menu is created and released on this worker thread; successful STA
-        // initialization is balanced.
-        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if initialized == RPC_E_CHANGED_MODE {
-            return Err(io::Error::other(
-                "classic menu requires an STA owning thread",
-            ));
-        }
-        initialized.ok().map_err(windows_error)?;
-        let context_menu = match create_context_menu() {
-            Ok(value) => value,
-            Err(error) => {
-                // SAFETY: This thread successfully initialized COM above; no session interfaces
-                // escaped the failed creation.
-                unsafe { CoUninitialize() };
-                return Err(error);
-            }
-        };
+        let com = ComApartment::initialize_sta()?;
+        let context_menu = create_context_menu()?;
         let context_menu3 = context_menu.cast::<IContextMenu3>().ok();
         let context_menu2 = context_menu.cast::<IContextMenu2>().ok();
         // SAFETY: CreatePopupMenu takes no pointers; the returned HMENU is owned by the session.
-        let menu = match unsafe { CreatePopupMenu() } {
-            Ok(menu) => menu,
-            Err(error) => {
-                drop(context_menu3);
-                drop(context_menu2);
-                drop(context_menu);
-                // SAFETY: All menu interfaces have been dropped before balancing this thread's COM
-                // initialization.
-                unsafe { CoUninitialize() };
-                return Err(windows_error(error));
-            }
-        };
+        let menu = unsafe { CreatePopupMenu() }.map_err(windows_error)?;
         let flags = CMF_NORMAL
             | if include_extended_verbs {
                 CMF_EXTENDEDVERBS
@@ -673,12 +645,6 @@ impl ClassicMenuSession {
             unsafe {
                 let _ = DestroyMenu(menu);
             }
-            drop(context_menu3);
-            drop(context_menu2);
-            drop(context_menu);
-            // SAFETY: The failed session's interfaces are released before balancing its successful
-            // COM initialization.
-            unsafe { CoUninitialize() };
             return Err(io::Error::other(format!(
                 "QueryContextMenu failed: {query:?}"
             )));
@@ -688,14 +654,13 @@ impl ClassicMenuSession {
             context_menu: Some(context_menu),
             context_menu2,
             context_menu3,
-            com_initialized: true,
             submenus: Vec::new(),
             open_with: OpenWithCommands::default(),
             powershell_commands: HashMap::new(),
             background,
             working_directory,
             preloaded_submenus: std::collections::HashMap::new(),
-            _thread_affinity: PhantomData,
+            _com: com,
         })
     }
 
@@ -1125,11 +1090,6 @@ impl Drop for ClassicMenuSession {
             let _ = DestroyMenu(self.menu);
         }
         self.release_com_interfaces();
-        if self.com_initialized {
-            // SAFETY: Session COM interfaces were released above, on the same STA that initialized
-            // them.
-            unsafe { CoUninitialize() };
-        }
     }
 }
 
@@ -1227,66 +1187,48 @@ fn create_item_context_menu_for_identities(
 }
 
 pub fn invoke_path_verb(path: &Path, verb: &str) -> io::Result<()> {
-    // SAFETY: This synchronous operation retains its interfaces on this STA and balances successful
-    // initialization.
-    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if initialized == RPC_E_CHANGED_MODE {
-        return Err(io::Error::other("Shell verb requires an STA thread"));
-    }
-    initialized.ok().map_err(windows_error)?;
+    let _com = ComApartment::initialize_sta()?;
+    let context_menu = create_selection_context_menu(&[path.to_path_buf()], HWND::default())?;
+    // SAFETY: CreatePopupMenu takes no pointers; this function owns and later destroys the
+    // returned popup.
+    let menu = unsafe { CreatePopupMenu() }.map_err(windows_error)?;
     let result = (|| {
-        let context_menu = create_selection_context_menu(&[path.to_path_buf()], HWND::default())?;
-        // SAFETY: CreatePopupMenu takes no pointers; this function owns and later destroys the
-        // returned popup.
-        let menu = unsafe { CreatePopupMenu() }.map_err(windows_error)?;
-        let result = (|| {
-            // SAFETY: The context interface and popup remain live on this STA; the command range
-            // matches offset encoding.
-            unsafe {
-                context_menu.QueryContextMenu(
-                    menu,
-                    0,
-                    FIRST_COMMAND_ID,
-                    LAST_COMMAND_ID,
-                    CMF_NORMAL,
+        // SAFETY: The context interface and popup remain live on this STA; the command range
+        // matches offset encoding.
+        unsafe {
+            context_menu.QueryContextMenu(menu, 0, FIRST_COMMAND_ID, LAST_COMMAND_ID, CMF_NORMAL)
+        }
+        .ok()
+        .map_err(windows_error)?;
+        let command_id = (FIRST_COMMAND_ID..=LAST_COMMAND_ID)
+            .find(|command_id| {
+                command_verb(&context_menu, *command_id)
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(verb))
+            })
+            .or_else(|| shell_home_command_by_title(menu, verb))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Shell verb {verb} is unavailable"),
                 )
-            }
-            .ok()
-            .map_err(windows_error)?;
-            let command_id = (FIRST_COMMAND_ID..=LAST_COMMAND_ID)
-                .find(|command_id| {
-                    command_verb(&context_menu, *command_id)
-                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(verb))
-                })
-                .or_else(|| shell_home_command_by_title(menu, verb))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("Shell verb {verb} is unavailable"),
-                    )
-                })?;
-            let invocation = CMINVOKECOMMANDINFOEX {
-                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                fMask: 0,
-                hwnd: HWND::default(),
-                lpVerb: PCSTR((command_id - FIRST_COMMAND_ID) as usize as *const u8),
-                lpParameters: PCSTR::null(),
-                lpDirectory: PCSTR::null(),
-                nShow: SW_SHOWNORMAL.0,
-                ..Default::default()
-            };
-            let base = (&invocation as *const CMINVOKECOMMANDINFOEX).cast();
-            // SAFETY: invocation is a live repr(C) extended structure with the base prefix and a
-            // range-checked integer verb.
-            unsafe { context_menu.InvokeCommand(&*base) }.map_err(windows_error)
-        })();
-        // SAFETY: menu was created above and is destroyed exactly once after the invocation finishes.
-        unsafe { DestroyMenu(menu) }.ok();
-        result
+            })?;
+        let invocation = CMINVOKECOMMANDINFOEX {
+            cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+            fMask: 0,
+            hwnd: HWND::default(),
+            lpVerb: PCSTR((command_id - FIRST_COMMAND_ID) as usize as *const u8),
+            lpParameters: PCSTR::null(),
+            lpDirectory: PCSTR::null(),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let base = (&invocation as *const CMINVOKECOMMANDINFOEX).cast();
+        // SAFETY: invocation is a live repr(C) extended structure with the base prefix and a
+        // range-checked integer verb.
+        unsafe { context_menu.InvokeCommand(&*base) }.map_err(windows_error)
     })();
-    // SAFETY: All interfaces in the closure have been dropped before balancing this thread's COM
-    // initialization.
-    unsafe { CoUninitialize() };
+    // SAFETY: menu was created above and is destroyed exactly once after the invocation finishes.
+    unsafe { DestroyMenu(menu) }.ok();
     result
 }
 

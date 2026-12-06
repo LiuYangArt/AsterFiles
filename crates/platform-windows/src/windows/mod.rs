@@ -2,6 +2,7 @@ pub mod address_path;
 pub mod appearance;
 pub mod atomic_file;
 pub mod clipboard;
+pub(crate) mod com;
 pub mod context_menu;
 pub(crate) mod copy_execution;
 pub(crate) mod copy_file;

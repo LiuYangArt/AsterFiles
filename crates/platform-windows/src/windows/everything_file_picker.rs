@@ -1,12 +1,11 @@
 use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf};
 
+use crate::windows::com::ComApartment;
+
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND, RPC_E_CHANGED_MODE},
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoTaskMemFree, CoUninitialize,
-        },
+        Foundation::{ERROR_CANCELLED, HWND},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
             Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
             FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
@@ -16,33 +15,8 @@ use windows::{
     core::{HRESULT, PCWSTR, PWSTR},
 };
 
-struct ComGuard;
-
-impl ComGuard {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: The reserved pointer is null; this local guard tracks successful COM initialization on
-        // the picker thread.
-        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if result == RPC_E_CHANGED_MODE {
-            return Err(io::Error::other(
-                "Everything program picker requires an STA thread",
-            ));
-        }
-        result.ok().map_err(windows_error)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        // SAFETY: This guard exists only after successful initialization and is dropped on the same picker
-        // thread after COM objects.
-        unsafe { CoUninitialize() };
-    }
-}
-
 pub fn pick_everything_executable(owner_window: isize) -> io::Result<Option<PathBuf>> {
-    let _com = ComGuard::initialize()?;
+    let _com = ComApartment::initialize_sta()?;
     // SAFETY: The current thread holds the STA guard; no aggregation is requested, and the typed interface
     // owns its COM reference.
     let dialog: IFileOpenDialog = unsafe {
@@ -94,7 +68,7 @@ pub fn pick_everything_executable(owner_window: isize) -> io::Result<Option<Path
 }
 
 pub fn pick_upload_files(owner_window: isize) -> io::Result<Option<Vec<PathBuf>>> {
-    let _com = ComGuard::initialize()?;
+    let _com = ComApartment::initialize_sta()?;
     // SAFETY: The current thread holds the STA guard; no aggregation is requested, and the typed interface
     // owns its COM reference.
     let dialog: IFileOpenDialog = unsafe {
@@ -138,7 +112,7 @@ pub fn pick_upload_files(owner_window: isize) -> io::Result<Option<Vec<PathBuf>>
 }
 
 pub fn pick_upload_folder(owner_window: isize) -> io::Result<Option<PathBuf>> {
-    let _com = ComGuard::initialize()?;
+    let _com = ComApartment::initialize_sta()?;
     // SAFETY: The current thread holds the STA guard; no aggregation is requested, and the typed interface
     // owns its COM reference.
     let dialog: IFileOpenDialog = unsafe {

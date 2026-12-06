@@ -27,10 +27,7 @@ use windows::{
             Memory::{
                 GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
             },
-            Ole::{
-                OleFlushClipboard, OleGetClipboard, OleInitialize, OleSetClipboard,
-                OleUninitialize, ReleaseStgMedium,
-            },
+            Ole::{OleFlushClipboard, OleGetClipboard, OleSetClipboard, ReleaseStgMedium},
         },
         UI::{
             Shell::{DROPFILES, DragQueryFileW, HDROP, SHCreateStdEnumFmtEtc},
@@ -558,26 +555,10 @@ fn allocate_medium(bytes: &[u8]) -> windows::core::Result<STGMEDIUM> {
     })
 }
 
+use crate::windows::com::OleApartment;
+
 fn windows_error(error: WindowsError) -> io::Error {
     io::Error::other(error.to_string())
-}
-
-struct OleApartment;
-
-impl OleApartment {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: OLE is initialized on the current thread; only success constructs the guard that later uninitializes it.
-        unsafe { OleInitialize(None) }
-            .map(|()| Self)
-            .map_err(windows_error)
-    }
-}
-
-impl Drop for OleApartment {
-    fn drop(&mut self) {
-        // SAFETY: This guard was constructed only by a successful OleInitialize and is dropped on its calling thread.
-        unsafe { OleUninitialize() };
-    }
 }
 
 struct StgMediumGuard(STGMEDIUM);

@@ -16,19 +16,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::windows::com::OleApartment;
+
 use windows::{
     Win32::{
         Foundation::{
             DISP_E_MEMBERNOTFOUND, DISP_E_UNKNOWNNAME, E_FAIL, E_NOINTERFACE, E_NOTIMPL, E_POINTER,
-            HINSTANCE, HWND, LPARAM, LRESULT, RPC_E_CHANGED_MODE, SHANDLE_PTR, VARIANT_BOOL,
-            VARIANT_FALSE, VARIANT_TRUE, WPARAM,
+            HINSTANCE, HWND, LPARAM, LRESULT, SHANDLE_PTR, VARIANT_BOOL, VARIANT_FALSE,
+            VARIANT_TRUE, WPARAM,
         },
         System::{
             Com::{
                 CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, DISPPARAMS, EXCEPINFO, IDispatch,
                 IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, ITypeInfo,
             },
-            Ole::{IOleWindow_Impl, OleInitialize, OleUninitialize},
+            Ole::IOleWindow_Impl,
             Threading::GetCurrentThreadId,
             Variant::{InitVariantFromBuffer, VARIANT, VariantClear},
         },
@@ -153,12 +155,12 @@ struct ShellSelectTrap {
     _dispatch: IDispatch,
     _shell: ShellWindowGuard,
     _window: WindowGuard,
-    _ole: OleGuard,
+    _ole: OleApartment,
 }
 
 impl ShellSelectTrap {
     fn new(folder: &Path) -> Option<Self> {
-        let ole = OleGuard::new()?;
+        let ole = OleApartment::initialize().ok()?;
         let inner = Rc::new(Inner {
             hwnd: Cell::new(HWND(ptr::null_mut())),
             // SAFETY: GetCurrentThreadId takes no pointers and identifies the STA that owns Inner and
@@ -584,30 +586,6 @@ impl Inner {
         // Shell parsing names expand 8.3 components; keep the Folder Open identity.
         path.filter(|path| !path.as_os_str().is_empty())
             .map(|path| rebase_selected_onto_folder(&self.folder, &path))
-    }
-}
-
-struct OleGuard(bool);
-
-impl OleGuard {
-    fn new() -> Option<Self> {
-        // SAFETY: OLE initialization is confined to the trap's STA and every success is balanced by
-        // OleGuard.
-        match unsafe { OleInitialize(None) } {
-            Ok(()) => Some(Self(true)),
-            Err(error) if error.code() == RPC_E_CHANGED_MODE => None,
-            Err(_) => None,
-        }
-    }
-}
-
-impl Drop for OleGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: This guard represents a successful OleInitialize on the same thread and
-            // outlives the Shell objects.
-            unsafe { OleUninitialize() };
-        }
     }
 }
 
@@ -1086,7 +1064,7 @@ mod tests {
         let opener = std::thread::Builder::new()
             .name("shell-select-trap-open".into())
             .spawn(move || {
-                let _ole = OleGuard::new().expect("opener can initialize OLE");
+                let _ole = OleApartment::initialize().expect("opener can initialize OLE");
                 let pidl = caller_pidl(&opener_file);
                 let opened = if with_child_array {
                     let parent = caller_pidl(opener_file.parent().unwrap());
