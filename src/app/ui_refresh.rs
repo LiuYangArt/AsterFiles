@@ -66,8 +66,9 @@ pub(super) fn refresh_window_regions(
     ui.set_home_content_width(home_content_width_for_window(logical_width));
     let tab_id = tab.id;
     let request_id = tab.latest_request();
-    let projection_changed = ui.get_projected_file_tab_id() != tab.id.0 as i32
-        || ui.get_projected_file_request_id() != tab.latest_request().0 as i32;
+    let tab_changed = ui.get_projected_file_tab_id() != tab.id.0 as i32;
+    let projection_changed =
+        tab_changed || ui.get_projected_file_request_id() != tab.latest_request().0 as i32;
     if regions.intersects(RefreshRegions::FILES) {
         project_files(ui, &app, tab, window_id, view_mode, projection_changed);
     }
@@ -119,6 +120,14 @@ pub(super) fn refresh_window_regions(
     drop(app);
     if regions.intersects(RefreshRegions::FILES) {
         apply_pending_rename_ui(ui, state, window_id);
+        if tab_changed {
+            // Visible-range loads otherwise follow only scrolling, so an unchanged offset
+            // after a tab switch would leave the newly active tab without images (#196).
+            ui.invoke_request_folder_size_range(
+                ui.get_file_viewport_y(),
+                ui.get_file_viewport_height(),
+            );
+        }
     }
     if regions.intersects(RefreshRegions::NAVIGATION) {
         let invalidated = WINDOW_RUNTIMES.with_borrow_mut(|runtimes| {

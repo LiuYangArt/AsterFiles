@@ -215,6 +215,34 @@ fn issue_190_navigation_invalidates_saved_viewport_but_background_refresh_retain
 }
 
 #[test]
+fn issue_196_switching_to_an_unscrolled_tab_requests_its_visible_images() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (state, ui) = fixture();
+    let (sender, receiver) = mpsc::channel();
+    let scheduler = ThumbnailScheduler::new(sender);
+    let weak = ui.as_weak();
+    let shared = state.shared.clone();
+    // Mirrors the production viewport callback without its unrelated worker channels.
+    ui.on_request_folder_size_range(move |_, _| {
+        if let Some(ui) = weak.upgrade() {
+            request_visible_file_images(&ui, &shared, WindowId(1), &scheduler);
+        }
+    });
+    assert_eq!(ui.get_file_viewport_y(), 0.0);
+    while receiver.try_recv().is_ok() {}
+    switch(&state, &ui, TabId(3));
+    assert_eq!(ui.get_file_viewport_y(), 0.0);
+    let requests = receiver.try_iter().collect::<Vec<_>>();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|request| request.tab_id == TabId(3)));
+    refresh_regions(&ui, &state, RefreshRegions::CONTENT);
+    assert!(
+        receiver.try_recv().is_err(),
+        "same-tab refresh stays scroll-driven"
+    );
+}
+
+#[test]
 fn issue_190_all_layouts_and_grouping_restore_without_restarting_requests() {
     i_slint_backend_testing::init_no_event_loop();
     for mode in ViewMode::CTRL_WHEEL_ORDER {

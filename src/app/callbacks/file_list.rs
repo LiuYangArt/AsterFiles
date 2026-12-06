@@ -17,7 +17,8 @@ pub(super) fn wire_viewport(ui: &AppWindow, state: &WindowSessions, workers: &Wo
     });
     ui.on_request_folder_size_range(move |_viewport_y, _viewport_height| {
         let target = state_for_folder_range.lock().ok().and_then(|app| {
-            let tab = app.active();
+            let window = app.window(state_for_folder_range.window_id)?;
+            let tab = window.tabs.get(&window.active_tab)?;
             (tab.page_source == PageSource::Directory).then_some((tab.id, tab.latest_request()))
         });
         if let Some((tab_id, request_id)) = target
