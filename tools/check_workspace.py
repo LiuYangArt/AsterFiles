@@ -24,6 +24,10 @@ CALLBACK_FS_RE = re.compile(
     r"\.(?:exists|is_dir|is_file|metadata|symlink_metadata|read_dir)\s*\("
 )
 CJK_LITERAL_RE = re.compile(r'"[^"]*[\u4e00-\u9fff][^"]*"')
+COM_LIFECYCLE_ALLOWED = "crates/platform-windows/src/windows/com.rs"
+COM_LIFECYCLE_RE = re.compile(
+    r"\b(?:CoInitialize|CoInitializeEx|CoUninitialize|OleInitialize|OleUninitialize)\b"
+)
 
 # Frozen baselines for legacy dialog defaults / callback literals; counts must match exactly.
 SLINT_CJK_BASELINES = {
@@ -161,6 +165,25 @@ def inspect_source_boundaries(root: Path) -> list[str]:
                 violations.append(
                     f"Callback file {rel_path} CJK literal count dropped to {count} (baseline: {limit}); lower CALLBACK_CJK_BASELINES in tools/check_workspace.py"
                 )
+
+    # 4. Centralize COM/OLE apartment lifecycle in windows/com.rs so thread affinity and
+    #    RPC_E_CHANGED_MODE balancing cannot drift or repeat #183.
+    for base in (root / "crates", root / "src"):
+        if not base.is_dir():
+            continue
+        for file_path in sorted(base.rglob("*.rs")):
+            rel_path = file_path.relative_to(root).as_posix()
+            if rel_path == COM_LIFECYCLE_ALLOWED:
+                continue
+            non_test = _strip_rust_tests(file_path.read_text(encoding="utf-8"))
+            for line_no, line in enumerate(non_test.splitlines(), 1):
+                code = _code_without_strings(line)
+                match = COM_LIFECYCLE_RE.search(code)
+                if match:
+                    violations.append(
+                        f"Direct COM/OLE lifecycle call '{match.group(0)}' in {rel_path}:{line_no}; "
+                        "use crate::windows::com::ComApartment or OleApartment instead"
+                    )
 
     return violations
 

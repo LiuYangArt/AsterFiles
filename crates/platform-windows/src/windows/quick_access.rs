@@ -1,11 +1,10 @@
 use std::{io, os::windows::ffi::OsStrExt, path::Path};
 
+use crate::windows::com::ComApartment;
+
 use windows::{
     Win32::{
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize,
-        },
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         UI::Shell::{
             IExecuteCommand, IObjectWithSelection, IShellItem, IShellItemArray,
             SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
@@ -61,16 +60,15 @@ const CLSID_UNPIN_FROM_FREQUENT_EXECUTE: GUID =
     GUID::from_u128(0xee20eeba_df64_4a4e_b7bb_2d1c6b2dfcc1);
 
 fn execute_unpin(path: &Path) -> io::Result<()> {
-    // SAFETY: This thread initializes its own COM apartment; only a successful call proceeds to the balancing uninitialize below.
-    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    initialized.ok().map_err(io::Error::other)?;
-    // SAFETY: All Shell interfaces stay on this initialized thread; the UTF-16 path and selection objects outlive their synchronous COM calls.
-    let result = (|| unsafe {
-        let wide = path
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
+    let _com = ComApartment::initialize_sta()?;
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // SAFETY: All Shell interfaces stay on this STA thread and drop before `_com`;
+    // the UTF-16 path and selection objects outlive their synchronous COM calls.
+    unsafe {
         let item: IShellItem =
             SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).map_err(io::Error::other)?;
         let selection: IShellItemArray =
@@ -86,10 +84,7 @@ fn execute_unpin(path: &Path) -> io::Result<()> {
             .SetSelection(&selection)
             .map_err(io::Error::other)?;
         command.Execute().map_err(io::Error::other)
-    })();
-    // SAFETY: All closure-local interfaces have been dropped, and this thread balances its successful CoInitializeEx call exactly once.
-    unsafe { CoUninitialize() };
-    result
+    }
 }
 pub fn unpin(path: &Path) -> io::Result<ChangeResult> {
     let before = enumerate()?;

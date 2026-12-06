@@ -134,11 +134,11 @@ impl ShellIconRgba {
 mod windows_impl {
     use std::{ffi::OsStr, mem::size_of, os::windows::ffi::OsStrExt, ptr};
 
+    use crate::windows::com::OleApartment;
+
     use windows::{
         Win32::{
-            Foundation::{
-                ERROR_FILE_NOT_FOUND, ERROR_NO_ASSOCIATION, ERROR_NOT_FOUND, RPC_E_CHANGED_MODE,
-            },
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_ASSOCIATION, ERROR_NOT_FOUND},
             Graphics::Gdi::{
                 BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
                 DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
@@ -147,7 +147,6 @@ mod windows_impl {
             Storage::FileSystem::{
                 FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
             },
-            System::Ole::{OleInitialize, OleUninitialize},
             UI::{
                 Controls::{IImageList, ILD_TRANSPARENT},
                 Shell::{
@@ -172,11 +171,11 @@ mod windows_impl {
     };
 
     pub struct ShellWorkerApartment {
-        _com: ComInitialization,
+        _ole: OleApartment,
     }
 
     pub fn initialize_shell_worker() -> io::Result<ShellWorkerApartment> {
-        ComInitialization::new().map(|com| ShellWorkerApartment { _com: com })
+        OleApartment::enter_or_reuse().map(|ole| ShellWorkerApartment { _ole: ole })
     }
 
     pub fn shell_icon_rgba(path: &Path) -> io::Result<ShellIconRgba> {
@@ -466,42 +465,6 @@ mod windows_impl {
             ));
         }
         ShellIconRgba::from_bgra(width, height, pixels)
-    }
-
-    struct ComInitialization {
-        uninitialize: bool,
-    }
-
-    impl ComInitialization {
-        fn new() -> io::Result<Self> {
-            // SAFETY: The reserved argument is null; this worker-local guard records whether OleInitialize
-            // requires a matching uninitialize.
-            let result = unsafe { OleInitialize(None) };
-            if result.is_ok() {
-                Ok(Self { uninitialize: true })
-            } else if result
-                .as_ref()
-                .is_err_and(|error| error.code() == RPC_E_CHANGED_MODE)
-            {
-                Ok(Self {
-                    uninitialize: false,
-                })
-            } else {
-                Err(io::Error::other(format!(
-                    "OleInitialize failed: {result:?}"
-                )))
-            }
-        }
-    }
-
-    impl Drop for ComInitialization {
-        fn drop(&mut self) {
-            if self.uninitialize {
-                // SAFETY: Only a successful OleInitialize sets this flag; the guard is dropped on the same
-                // worker after its Shell references.
-                unsafe { OleUninitialize() };
-            }
-        }
     }
 
     struct ShellIcon(HICON);

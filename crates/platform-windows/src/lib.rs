@@ -74,17 +74,14 @@ mod windows_impl {
     };
 
     use super::{KnownLocation, KnownLocationKind, Path, PathBuf, ShortcutTarget};
+    use crate::windows::com::ComApartment;
     use windows::{
         Win32::{
-            Foundation::RPC_E_CHANGED_MODE,
             Storage::FileSystem::{
                 FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
                 WIN32_FIND_DATAW,
             },
-            System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize, IPersistFile, STGM_READ,
-            },
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
             UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
         },
         core::Interface,
@@ -111,16 +108,7 @@ mod windows_impl {
             },
             core::{Interface, PCWSTR, PWSTR},
         };
-        struct ComGuard;
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                // SAFETY: This guard is constructed only after successful initialization on this thread.
-                unsafe { CoUninitialize() };
-            }
-        }
-        // SAFETY: COM initialization affects this thread only; a successful result is balanced by the local guard.
-        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let _guard = initialized.then(|| ComGuard);
+        let _guard = ComApartment::enter_or_reuse_mta()?;
         let namespace = "shell:::{3936e9e4-d92c-4eee-a85a-bc16d5ea0819}\0"
             .encode_utf16()
             .collect::<Vec<_>>();
@@ -288,16 +276,10 @@ mod windows_impl {
             .encode_wide()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        // SAFETY: Initialization is thread-local; only successful calls are balanced below, and an existing apartment is reused.
-        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let should_uninitialize = initialized.is_ok();
-        if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
-            return Err(std::io::Error::other(format!(
-                "CoInitializeEx failed: {initialized:?}"
-            )));
-        }
-        // SAFETY: COM calls stay on this thread; path buffers remain NUL-terminated and live, and each returned interface owns its reference.
-        let result = (|| unsafe {
+        let _com = ComApartment::enter_or_reuse_mta()?;
+        // SAFETY: COM calls stay on this thread and all returned interfaces drop before `_com`;
+        // path buffers remain NUL-terminated and live for their synchronous calls.
+        unsafe {
             let link: IShellLinkW =
                 CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?;
             let persist: IPersistFile = link.cast().map_err(windows_error)?;
@@ -333,12 +315,7 @@ mod windows_impl {
                 path: target_path,
                 is_directory,
             }))
-        })();
-        if should_uninitialize {
-            // SAFETY: This thread is balancing exactly its successful CoInitializeEx call after all local interfaces have been dropped.
-            unsafe { CoUninitialize() };
         }
-        result
     }
 
     fn windows_error(error: windows::core::Error) -> std::io::Error {
@@ -386,10 +363,11 @@ mod windows_impl {
     mod tests {
         use super::*;
         use windows::Win32::{
-            Foundation::S_OK,
+            Foundation::{RPC_E_CHANGED_MODE, S_OK},
             System::Com::{
                 APTTYPE, APTTYPE_MAINSTA, APTTYPE_MTA, APTTYPE_STA, APTTYPEQUALIFIER, COINIT,
-                COINIT_APARTMENTTHREADED, CoGetApartmentType,
+                COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoGetApartmentType, CoInitializeEx,
+                CoUninitialize,
             },
         };
 

@@ -148,6 +148,52 @@ class WorkspaceBoundaryTests(unittest.TestCase):
             self.assertIn("tab-bar.slint", joined)
             self.assertIn("lower SLINT_CJK_BASELINES", joined)
 
+    def test_source_boundaries_reject_direct_com_ole_lifecycle_outside_com_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            windows_dir = root / "crates" / "platform-windows" / "src" / "windows"
+            windows_dir.mkdir(parents=True)
+            # Centralized com.rs is allowed to call raw COM/OLE lifecycle APIs.
+            (windows_dir / "com.rs").write_text(
+                "pub(crate) fn init() {\n"
+                "    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED); CoUninitialize(); }\n"
+                "    unsafe { let _ = OleInitialize(None); OleUninitialize(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Reproduces the real #183 bug shape outside com.rs, plus #[cfg(test)] probe that should pass.
+            (root / "crates" / "platform-windows" / "src" / "lib.rs").write_text(
+                "fn explorer_pinned_locations() {\n"
+                "    struct ComGuard;\n"
+                "    impl Drop for ComGuard { fn drop(&mut self) { unsafe { CoUninitialize() }; } }\n"
+                "    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();\n"
+                "    let _guard = initialized.then_some(ComGuard);\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn probe() { unsafe { CoInitializeEx(None, COINIT_MULTITHREADED); CoUninitialize(); } }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (windows_dir / "clipboard.rs").write_text(
+                "fn bad_ole() {\n"
+                '    let _msg = "CoInitializeEx mentioned in string is ignored";\n'
+                "    let _ = unsafe { OleInitialize(None) };\n"
+                "    unsafe { OleUninitialize() };\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            violations = workspace_check.inspect_source_boundaries(root)
+            self.assertEqual(len(violations), 4)
+            joined = "\n".join(violations)
+            self.assertIn("crates/platform-windows/src/lib.rs:3", joined)
+            self.assertIn("crates/platform-windows/src/lib.rs:4", joined)
+            self.assertIn("crates/platform-windows/src/windows/clipboard.rs:3", joined)
+            self.assertIn("crates/platform-windows/src/windows/clipboard.rs:4", joined)
+            self.assertIn("use crate::windows::com::ComApartment or OleApartment instead", joined)
+            self.assertNotIn("com.rs", joined)
+            self.assertNotIn("clipboard.rs:2", joined)
+
 
 class VerifyTests(unittest.TestCase):
     def test_real_failure_writes_log_summary_and_returns_nonzero(self) -> None:

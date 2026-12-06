@@ -45,7 +45,7 @@ asterfiles（应用组装、会话、i18n、窗口协调）
 
 - **单实例与外部打开**：支持原始路径、`/select` 及 `IShellWindows` 异步 `SelectItem`。外部启动在短期 STA Shell 窗口（`SWC_BROWSER`，目录 PIDL 必须由桌面 `IShellFolder::ParseDisplayName` 生成）等待选择，通过命名管道转交已运行实例并在发送前授予前台权限；冷启动由 `--shell-ui` 竞争唯一实例。异步选择严格绑定原始 `TabId + RequestId + PathBuf`。
 - **原子会话保存（ASTF18）**：会话与偏好在后台线程先写同目录唯一临时文件并落盘，再以 `MoveFileExW`（`MOVEFILE_WRITE_THROUGH` / `MOVEFILE_REPLACE_EXISTING`）原子提交；ASTF18 不向下兼容旧格式。
-- **Windows 资源所有权**：`OVERLAPPED` I/O（Everything 管道、目录监听）超时或异常时必须先取消并等待在途请求完成再释放缓冲与事件；Shell PIDL 取得即登记清理；COM 仅在本线程初始化成功后配对反初始化。
+- **Windows 资源所有权**：`OVERLAPPED` I/O（Everything 管道、目录监听）超时或异常时必须先取消并等待在途请求完成再释放缓冲与事件；Shell PIDL 取得即登记清理；COM/OLE 套间生命周期统一经 `crates/platform-windows/src/windows/com.rs` 的 `!Send` RAII 守卫管理（禁止在其他模块直调 `CoInitialize*`/`OleInitialize`/`*Uninitialize`，由 `tools/check_workspace.py` 门禁检查）。
 - **外壳集成边界**：默认文件夹打开仅写入 HKCU，命令模板固定 `"exe" "%1\."`（避免盘符根反斜杠吃掉引号），备份/恢复保留原注册表类型与环境变量占位符；`Win+E` 接管保持独立实验性开关，不与默认打开捆绑。
 
 ## 相关文档

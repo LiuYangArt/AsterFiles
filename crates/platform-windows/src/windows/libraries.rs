@@ -5,12 +5,11 @@ use std::{
     path::PathBuf,
 };
 
+use crate::windows::com::ComApartment;
+
 use windows::{
     Win32::{
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoTaskMemFree, CoUninitialize, STGM_READ,
-        },
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, STGM_READ},
         UI::Shell::{
             BHID_EnumItems, DSFT_DETECT, FOLDERID_Libraries, IEnumShellItems, IShellItem,
             IShellItemArray, IShellLibrary, KF_FLAG_DEFAULT, LFF_ALLITEMS, LOF_PINNEDTONAVPANE,
@@ -78,7 +77,7 @@ pub fn folder_path() -> io::Result<PathBuf> {
     }
 }
 pub fn enumerate() -> io::Result<LibraryEnumeration> {
-    let _apartment = ComApartment::initialize()?;
+    let _apartment = ComApartment::initialize_sta()?;
     // SAFETY: The thread holds ComApartment; the static folder GUID requests a Shell item with an owned COM reference.
     let root: IShellItem = unsafe {
         SHGetKnownFolderItem(&FOLDERID_Libraries, KF_FLAG_DEFAULT, None).map_err(windows_error)?
@@ -225,24 +224,6 @@ fn take_shell_string(value: PWSTR) -> OsString {
 
 fn windows_error(error: windows::core::Error) -> io::Error {
     io::Error::other(error.to_string())
-}
-
-struct ComApartment;
-
-impl ComApartment {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: This thread initializes its own STA; construction succeeds only when that initialization must later be balanced.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .map(|| Self)
-            .map_err(windows_error)
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        // SAFETY: The stack guard stays on its initializing thread and balances exactly one successful CoInitializeEx call.
-        unsafe { CoUninitialize() };
-    }
 }
 
 #[cfg(test)]

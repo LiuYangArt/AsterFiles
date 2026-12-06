@@ -12,8 +12,7 @@ use std::{
 #[cfg(windows)]
 use windows::{
     Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        System::Com::CoTaskMemFree,
         UI::Shell::{
             BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName,
             SHGetKnownFolderPath, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
@@ -25,6 +24,7 @@ use windows::{
 
 #[cfg(windows)]
 use super::{
+    com::ComApartment,
     copy_execution::{CopyExecution, temporary_copy},
     network_snapshot::{
         MAX_HELPER_UTF16_UNITS, atomic_write, read_snapshot, read_u32, read_u64, read_units_at,
@@ -97,33 +97,6 @@ impl std::error::Error for NetworkAuthError {}
 const FOLDERID_NETHOOD: GUID = GUID::from_u128(0xc5abbf53_e17f_4121_8900_86626fc2c973);
 const NETWORK_NAMESPACE: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
 
-struct ComGuard {
-    initialized: bool,
-}
-impl ComGuard {
-    fn new() -> io::Result<Self> {
-        // SAFETY: Initialization is local to this thread; the guard balances success and does not uninitialize a pre-existing apartment on mode mismatch.
-        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if result.is_ok() {
-            Ok(Self { initialized: true })
-        } else if result == RPC_E_CHANGED_MODE {
-            Ok(Self { initialized: false })
-        } else {
-            Err(io::Error::other(format!(
-                "CoInitializeEx failed: {result:?}"
-            )))
-        }
-    }
-}
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.initialized {
-            // SAFETY: initialized is set only for this thread successful CoInitializeEx call, and the local guard has not moved threads.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
 pub fn network_locations_folder() -> io::Result<PathBuf> {
     known_folder_path(&FOLDERID_NETHOOD)
 }
@@ -175,7 +148,7 @@ pub fn remove_network_location(shell_path: &Path) -> io::Result<()> {
     }
 }
 pub fn enumerate_network_locations() -> io::Result<Vec<NetworkLocation>> {
-    let _com = ComGuard::new()?;
+    let _com = ComApartment::enter_or_reuse_sta()?;
     let items = enumerate_shell_folder(&network_locations_folder()?)?;
     Ok(items
         .into_iter()
@@ -215,7 +188,7 @@ pub fn enumerate_network_locations() -> io::Result<Vec<NetworkLocation>> {
 }
 
 pub fn enumerate_network_root(root: &Path) -> io::Result<Vec<NetworkRootItem>> {
-    let _com = ComGuard::new()?;
+    let _com = ComApartment::enter_or_reuse_sta()?;
     let mut result = enumerate_shell_folder(root)?
         .into_iter()
         .filter_map(|item| {
@@ -238,7 +211,7 @@ pub fn enumerate_network_root(root: &Path) -> io::Result<Vec<NetworkRootItem>> {
 }
 
 pub fn enumerate_network_devices() -> io::Result<Vec<NetworkDevice>> {
-    let _com = ComGuard::new()?;
+    let _com = ComApartment::enter_or_reuse_sta()?;
     Ok(enumerate_shell_folder(Path::new(NETWORK_NAMESPACE))?
         .into_iter()
         .filter_map(|item| {

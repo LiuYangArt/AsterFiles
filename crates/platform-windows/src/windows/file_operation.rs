@@ -8,12 +8,11 @@ use std::{
     thread,
 };
 
+use crate::windows::com::ComApartment;
+
 use windows::{
     Win32::{
-        System::Com::{
-            CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoTaskMemFree, CoUninitialize,
-        },
+        System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
             FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
             FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
@@ -91,7 +90,7 @@ fn restore_recycled_on_com_thread(
     absolute_pidl: &[u8],
     is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<RestoreRecycleResult, String> {
-    let com = ComApartment::initialize().map_err(|error| error.to_string())?;
+    let com = ComApartment::initialize_sta().map_err(|error| error.to_string())?;
     let result = restore_recycled_batch(original, absolute_pidl, &is_cancelled);
     drop(com);
     result
@@ -323,7 +322,7 @@ fn recycle_on_com_thread(
     is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     on_progress: Arc<dyn Fn(RecycleProgress) + Send + Sync>,
 ) -> RecycleResult {
-    let com = match ComApartment::initialize() {
+    let com = match ComApartment::initialize_sta() {
         Ok(com) => com,
         Err(error) => return failed_result(&paths, &error.to_string()),
     };
@@ -847,27 +846,6 @@ fn failed_result(paths: &[PathBuf], message: &str) -> RecycleResult {
             })
             .collect(),
         aborted: false,
-    }
-}
-
-struct ComApartment;
-
-impl ComApartment {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: This worker requests an STA and creates the guard only on success, requiring one
-        // matching uninitialization.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
-            .map_err(windows_error)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        // SAFETY: The guard is dropped on the worker that initialized COM, after the operation and
-        // sinks were released.
-        unsafe { CoUninitialize() };
     }
 }
 

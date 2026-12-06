@@ -47,7 +47,7 @@ use windows::{
             Ole::{
                 DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
                 DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl,
-                OleInitialize, OleUninitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+                RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
             },
             SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS},
         },
@@ -2683,23 +2683,7 @@ unsafe fn create_shell_data_object(
         .map_err(windows_error)
 }
 
-struct OleApartment;
-
-impl OleApartment {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: Only successful initialization constructs the guard, which balances the call on this same thread.
-        unsafe { OleInitialize(None) }
-            .map(|()| Self)
-            .map_err(windows_error)
-    }
-}
-
-impl Drop for OleApartment {
-    fn drop(&mut self) {
-        // SAFETY: The guard represents one successful OleInitialize on this thread and is not moved across threads.
-        unsafe { OleUninitialize() };
-    }
-}
+use crate::windows::com::OleApartment;
 
 #[implement(IDropSource)]
 struct NativeDropSource {

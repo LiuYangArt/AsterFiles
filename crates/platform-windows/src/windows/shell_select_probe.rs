@@ -1,7 +1,7 @@
 //! Isolated process probe for the launcher's STA and two-phase delivery; never creates application UI.
 use super::{
     CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, ExternalLaunchPath, GetCurrentThreadId,
-    IShellView, IShellWindows, ITEMIDLIST, IWebBrowserApp, Interface, OleGuard, ShellWindows,
+    IShellView, IShellWindows, ITEMIDLIST, IWebBrowserApp, Interface, OleApartment, ShellWindows,
     VARIANT, pidl_variant, run_launch_request,
 };
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
@@ -116,7 +116,7 @@ fn receive(folder: &Path, output: &Path, mode: &str) -> Result<()> {
 }
 
 fn export(output: &Path) -> Result<()> {
-    let _ole = OleGuard::new().ok_or("probe could not initialize OLE")?;
+    let _ole = OleApartment::initialize().map_err(|_| "probe could not initialize OLE")?;
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }

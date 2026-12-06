@@ -4,19 +4,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::windows::com::ComApartment;
+
 use windows::{
     Win32::{
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize, IPersistFile,
-        },
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile},
         UI::Shell::{IShellLinkW, ShellLink},
     },
     core::{Interface, PCWSTR},
 };
 
 pub fn create_shortcut(source: &Path, destination: &Path) -> io::Result<()> {
-    let _apartment = ComApartment::initialize()?;
+    let _apartment = ComApartment::initialize_sta()?;
     let source = wide(source)?;
     let destination = wide(destination)?;
     // SAFETY: The local guard retains this thread STA; the requested ShellLink object is returned as an owned IShellLinkW interface.
@@ -73,23 +72,6 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 fn windows_error(error: windows::core::Error) -> io::Error {
     io::Error::other(error.to_string())
-}
-
-struct ComApartment;
-impl ComApartment {
-    fn initialize() -> io::Result<Self> {
-        // SAFETY: COM initialization is local to this thread; a guard is constructed only for a successful result that must be balanced.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
-            .map_err(windows_error)?;
-        Ok(Self)
-    }
-}
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        // SAFETY: The local guard drops on its initializing thread and balances exactly one successful CoInitializeEx call.
-        unsafe { CoUninitialize() };
-    }
 }
 
 #[cfg(test)]
