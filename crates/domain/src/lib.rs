@@ -1508,6 +1508,145 @@ impl TabSession {
         Some(id)
     }
 
+    pub fn set_entry_display_name(&mut self, id: EntryId, display_name: String) -> Option<String> {
+        if self.page_source != PageSource::Directory || self.load_state != LoadState::Complete {
+            return None;
+        }
+        let index = *self.entry_indices.get(&id)?;
+        let entry = &mut Arc::make_mut(&mut self.entries)[index];
+        let previous = std::mem::replace(&mut entry.display_name, display_name);
+        entry.name_highlights.clear();
+        Some(previous)
+    }
+
+    pub fn insert_optimistic_directory(&mut self, path: PathBuf) -> Option<EntryId> {
+        if self.page_source != PageSource::Directory || self.load_state != LoadState::Complete {
+            return None;
+        }
+        if self.entries.iter().any(|entry| entry.path.matches(&path)) {
+            return None;
+        }
+        let name = path.file_name()?.to_owned();
+        let display_name = name.to_string_lossy().into_owned();
+        let next_id = self
+            .entries
+            .iter()
+            .map(|entry| entry.id.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        let id = EntryId(next_id);
+        let entry = FileEntry {
+            id,
+            display_name,
+            original_name: name,
+            name_highlights: Vec::new(),
+            path: path.into(),
+            kind: EntryKind::Directory,
+            open_target: None,
+            library_source_index: None,
+            icon_requires_path: false,
+            parent_display: String::new(),
+            size_bytes: None,
+            folder_size: FolderSizeState::Unknown,
+            modified: None,
+            created: None,
+            webdav: None,
+        };
+        Arc::make_mut(&mut self.entries).push(entry);
+        self.resort_entries();
+        self.selected = vec![id].into();
+        self.focused = Some(id);
+        self.selection_anchor = Some(id);
+        Some(id)
+    }
+
+    pub fn remove_loaded_entries_by_path(&mut self, paths: &[PathBuf]) -> Vec<FileEntry> {
+        if self.page_source != PageSource::Directory
+            || self.load_state != LoadState::Complete
+            || paths.is_empty()
+        {
+            return Vec::new();
+        }
+        let old_focused_index = self.focused.and_then(|id| self.entry_index(id));
+        let mut removed = Vec::new();
+        let entries = Arc::make_mut(&mut self.entries);
+        let mut kept = Vec::with_capacity(entries.len());
+        for entry in entries.drain(..) {
+            if paths.iter().any(|target| entry.path.matches(target)) {
+                removed.push(entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        *entries = kept;
+        if removed.is_empty() {
+            return removed;
+        }
+        self.rebuild_entry_indices();
+        self.reconcile_selection();
+        if self.focused.is_none()
+            && let Some(index) = old_focused_index
+            && !self.entries.is_empty()
+        {
+            let next = self.entries[index.min(self.entries.len() - 1)].id;
+            self.focused = Some(next);
+            self.selection_anchor = Some(next);
+        }
+        removed
+    }
+
+    pub fn restore_loaded_entries(&mut self, entries: Vec<FileEntry>) -> Vec<EntryId> {
+        if self.page_source != PageSource::Directory
+            || self.load_state != LoadState::Complete
+            || entries.is_empty()
+        {
+            return Vec::new();
+        }
+        let mut next_id = self
+            .entries
+            .iter()
+            .map(|entry| entry.id.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        let mut restored_ids = Vec::new();
+        let mut to_insert = Vec::new();
+        for mut entry in entries {
+            let path = entry.path();
+            if self
+                .entries
+                .iter()
+                .any(|existing| existing.path.matches(&path))
+                || to_insert
+                    .iter()
+                    .any(|existing: &FileEntry| existing.path.matches(&path))
+            {
+                continue;
+            }
+            if self.entry_indices.contains_key(&entry.id)
+                || to_insert
+                    .iter()
+                    .any(|existing: &FileEntry| existing.id == entry.id)
+            {
+                entry.id = EntryId(next_id);
+                next_id = next_id.saturating_add(1);
+            } else if entry.id.0 >= next_id {
+                next_id = entry.id.0.saturating_add(1);
+            }
+            restored_ids.push(entry.id);
+            to_insert.push(entry);
+        }
+        if to_insert.is_empty() {
+            return restored_ids;
+        }
+        Arc::make_mut(&mut self.entries).extend(to_insert);
+        self.resort_entries();
+        restored_ids
+    }
+
     pub fn replace_entries(&mut self, entries: Vec<FileEntry>) {
         self.entry_indices = entries
             .iter()

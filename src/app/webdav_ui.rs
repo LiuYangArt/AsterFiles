@@ -2040,6 +2040,7 @@ pub(super) fn wire_window(ui: &super::WebDavLocationWindow, state: SharedSession
         if saved {
             ui.set_password("".into());
             let _ = ui.hide();
+            refresh_all_windows(&state, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
         }
     });
 }

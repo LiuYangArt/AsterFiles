@@ -1163,6 +1163,18 @@ fn refresh_tab_window(state: &SharedSessions, tab_id: TabId) {
     }
 }
 
+fn refresh_tab_window_regions(state: &SharedSessions, tab_id: TabId, regions: RefreshRegions) {
+    let window_id = state.lock().ok().and_then(|app| {
+        let window_id = app.window_for_tab(tab_id)?;
+        (app.window(window_id)?.active_tab == tab_id).then_some(window_id)
+    });
+    if let Some(window_id) = window_id
+        && let Some(ui) = window_ui(window_id)
+    {
+        refresh_window_regions(&ui, state, window_id, regions);
+    }
+}
+
 fn window_ui(window_id: WindowId) -> Option<AppWindow> {
     WINDOW_RUNTIMES.with_borrow(|runtimes| {
         runtimes
@@ -1445,7 +1457,14 @@ pub(crate) struct WindowId(pub(crate) u32);
 enum PendingFocusAction {
     Select,
     Reveal { window_id: WindowId },
+    Anchor { window_id: WindowId },
     Rename { window_id: WindowId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingNavigationFocus {
+    Reveal(PathBuf),
+    Anchor(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1454,6 +1473,32 @@ struct PendingFocus {
     request_id: Option<RequestId>,
     paths: Vec<PathBuf>,
     action: PendingFocusAction,
+}
+
+#[derive(Debug, Clone)]
+struct OptimisticCreate {
+    window_id: WindowId,
+    tab_id: TabId,
+    request_id: RequestId,
+    entry_id: EntryId,
+    path: PathBuf,
+    deferred_rename: Option<(String, i32)>,
+}
+
+#[derive(Debug, Clone)]
+struct OptimisticRemovalEntry {
+    tab_id: TabId,
+    request_id: RequestId,
+    entries: Vec<FileEntry>,
+}
+
+#[derive(Debug)]
+struct DeferredOptimisticRename {
+    target: actions::EntryTarget,
+    source_path: PathBuf,
+    new_name: String,
+    selection_end: i32,
+    previous_display_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1737,6 +1782,8 @@ struct AppState {
     operation_notice_generation: u64,
     rename_targets: HashMap<WindowId, actions::EntryTarget>,
     submitted_renames: HashMap<OperationId, rename_submission::Submission>,
+    optimistic_creates: HashMap<OperationId, OptimisticCreate>,
+    optimistic_removals: HashMap<OperationId, Vec<OptimisticRemovalEntry>>,
     focus_after_refresh: HashMap<TabId, PendingFocus>,
     webdav_focus_after_refresh: HashMap<TabId, PendingWebDavFocus>,
     pending_rename_ui: HashMap<WindowId, PendingRenameUi>,
@@ -1960,6 +2007,8 @@ impl AppState {
             operation_notice_generation: 0,
             rename_targets: HashMap::new(),
             submitted_renames: HashMap::new(),
+            optimistic_creates: HashMap::new(),
+            optimistic_removals: HashMap::new(),
             focus_after_refresh: HashMap::new(),
             webdav_focus_after_refresh: HashMap::new(),
             pending_rename_ui: HashMap::new(),
@@ -2673,6 +2722,48 @@ fn restore_zoom_anchor(ui: &AppWindow, anchor: Option<ZoomAnchor>) {
         if ui.get_grouped_grid_enabled() {
             refresh_grouped_grid_viewport(ui);
         }
+    }
+}
+
+fn capture_view_mode_anchor(ui: &AppWindow, state: &WindowSessions) -> Option<ZoomAnchor> {
+    let focused_id = state.lock().ok().and_then(|app| {
+        let tab = app.active();
+        tab.focused.or_else(|| tab.selected.first().copied())
+    });
+    if let Some(entry_id) = focused_id {
+        let mode = projected_view_mode(ui);
+        let row_height = file_layout_geometry(mode).row_height;
+        let visible_height = ui.get_file_viewport_height().max(row_height);
+        let screen_y = if ui.get_search_results_mode() {
+            let columns = ui.get_grid_column_count().max(1) as usize;
+            let top = -search_scroll_for_index(entry_id.0.saturating_sub(1), mode, columns);
+            Some(top + ui.get_search_scroll_y())
+        } else {
+            projected_entry_top(ui, entry_id.0 as i32).map(|top| top + ui.get_file_viewport_y())
+        };
+        if let Some(screen_y) = screen_y
+            && screen_y >= 0.0
+            && screen_y <= (visible_height - row_height.min(visible_height))
+        {
+            return Some(ZoomAnchor {
+                entry_id: entry_id.0 as i32,
+                screen_y,
+            });
+        }
+    }
+    capture_zoom_anchor(ui, 16.0, 0.0)
+}
+
+fn restore_view_mode_focus(ui: &AppWindow, state: &WindowSessions, anchor: Option<ZoomAnchor>) {
+    restore_zoom_anchor(ui, anchor);
+    let target = state.lock().ok().and_then(|app| {
+        let tab = app.active();
+        let entry_id = tab.focused.or_else(|| tab.selected.first().copied())?;
+        (tab.page_source == PageSource::Search || tab.load_state == LoadState::Complete)
+            .then_some((tab.id, tab.latest_request(), entry_id))
+    });
+    if let Some((tab_id, request_id, entry_id)) = target {
+        reveal_entry(ui, &state.shared, tab_id, request_id, entry_id);
     }
 }
 
@@ -4170,7 +4261,7 @@ fn submit_navigation(
     tab_id: TabId,
     path: PathBuf,
     kind: NavigationKind,
-    reveal: Option<PathBuf>,
+    focus: Option<PendingNavigationFocus>,
 ) -> bool {
     if crate::domain::folder_size_scheduler::is_internal_cleanup_path(&path)
         || crate::fs::is_directory_work_path(&path)
@@ -4203,8 +4294,8 @@ fn submit_navigation(
             }
             tab.begin_directory_navigation(path.clone(), kind)
         };
-        if let Some(target) = reveal {
-            queue_external_reveal(&mut app, tab_id, path.clone(), request_id, target);
+        if let Some(focus) = focus {
+            queue_navigation_focus(&mut app, tab_id, path.clone(), request_id, focus);
         }
         DirectoryRequest {
             tab_id,
@@ -4233,7 +4324,7 @@ fn submit_network_navigation(
     tab_id: TabId,
     path: PathBuf,
     kind: NavigationKind,
-    reveal: Option<PathBuf>,
+    focus: Option<PendingNavigationFocus>,
 ) -> bool {
     if crate::domain::folder_size_scheduler::is_internal_cleanup_path(&path)
         || crate::fs::is_directory_work_path(&path)
@@ -4266,8 +4357,8 @@ fn submit_network_navigation(
             }
             tab.begin_directory_navigation(path.clone(), kind)
         };
-        if let Some(target) = reveal {
-            queue_external_reveal(&mut app, tab_id, path.clone(), request_id, target);
+        if let Some(focus) = focus {
+            queue_navigation_focus(&mut app, tab_id, path.clone(), request_id, focus);
         }
         DirectoryRequest {
             tab_id,
@@ -4394,6 +4485,22 @@ fn submit_path_navigation(
     )
 }
 
+fn submit_path_navigation_with_focus(
+    local_sender: &mpsc::Sender<DirectoryRequest>,
+    network_sender: &mpsc::SyncSender<DirectoryRequest>,
+    state: &SharedSessions,
+    tab_id: TabId,
+    path: PathBuf,
+    kind: NavigationKind,
+    focus: Option<PendingNavigationFocus>,
+) -> bool {
+    if crate::network::is_unc_path(&path) {
+        submit_network_navigation(network_sender, state, tab_id, path, kind, focus)
+    } else {
+        submit_navigation(local_sender, state, tab_id, path, kind, focus)
+    }
+}
+
 fn submit_path_navigation_with_reveal(
     local_sender: &mpsc::Sender<DirectoryRequest>,
     network_sender: &mpsc::SyncSender<DirectoryRequest>,
@@ -4403,10 +4510,61 @@ fn submit_path_navigation_with_reveal(
     kind: NavigationKind,
     reveal: Option<PathBuf>,
 ) -> bool {
-    if crate::network::is_unc_path(&path) {
-        submit_network_navigation(network_sender, state, tab_id, path, kind, reveal)
-    } else {
-        submit_navigation(local_sender, state, tab_id, path, kind, reveal)
+    submit_path_navigation_with_focus(
+        local_sender,
+        network_sender,
+        state,
+        tab_id,
+        path,
+        kind,
+        reveal.map(PendingNavigationFocus::Reveal),
+    )
+}
+
+fn submit_path_navigation_with_anchor(
+    local_sender: &mpsc::Sender<DirectoryRequest>,
+    network_sender: &mpsc::SyncSender<DirectoryRequest>,
+    state: &SharedSessions,
+    tab_id: TabId,
+    path: PathBuf,
+    kind: NavigationKind,
+    anchor: Option<PathBuf>,
+) -> bool {
+    submit_path_navigation_with_focus(
+        local_sender,
+        network_sender,
+        state,
+        tab_id,
+        path,
+        kind,
+        anchor.map(PendingNavigationFocus::Anchor),
+    )
+}
+
+fn departing_anchor_in_directory(target_dir: &Path, departing: Option<&Path>) -> Option<PathBuf> {
+    let departing = departing?;
+    let mut target_components = target_dir.components();
+    let mut departing_components = departing.components();
+    for target_component in &mut target_components {
+        let departing_component = departing_components.next()?;
+        let matched = match (target_component, departing_component) {
+            (std::path::Component::Prefix(left), std::path::Component::Prefix(right)) => left
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy()),
+            (std::path::Component::RootDir, std::path::Component::RootDir) => true,
+            (std::path::Component::Normal(left), std::path::Component::Normal(right)) => left
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.to_string_lossy()),
+            _ => target_component == departing_component,
+        };
+        if !matched {
+            return None;
+        }
+    }
+    match departing_components.next()? {
+        std::path::Component::Normal(child) => Some(target_dir.join(child)),
+        _ => None,
     }
 }
 
@@ -4417,8 +4575,32 @@ fn queue_external_reveal(
     request_id: RequestId,
     target: PathBuf,
 ) {
+    queue_navigation_focus(
+        app,
+        tab_id,
+        directory,
+        request_id,
+        PendingNavigationFocus::Reveal(target),
+    );
+}
+
+fn queue_navigation_focus(
+    app: &mut AppState,
+    tab_id: TabId,
+    directory: PathBuf,
+    request_id: RequestId,
+    focus: PendingNavigationFocus,
+) {
     let Some(window_id) = app.window_for_tab(tab_id) else {
         return;
+    };
+    let (target, action) = match focus {
+        PendingNavigationFocus::Reveal(target) => {
+            (target, PendingFocusAction::Reveal { window_id })
+        }
+        PendingNavigationFocus::Anchor(target) => {
+            (target, PendingFocusAction::Anchor { window_id })
+        }
     };
     app.focus_after_refresh.insert(
         tab_id,
@@ -4426,7 +4608,7 @@ fn queue_external_reveal(
             directory,
             request_id: Some(request_id),
             paths: vec![target],
-            action: PendingFocusAction::Reveal { window_id },
+            action,
         },
     );
 }
@@ -4511,6 +4693,26 @@ fn submit_location_navigation(
     location: NavigationLocation,
     kind: NavigationKind,
 ) -> bool {
+    submit_location_navigation_with_anchor(
+        local_sender,
+        network_sender,
+        state,
+        tab_id,
+        location,
+        kind,
+        None,
+    )
+}
+
+fn submit_location_navigation_with_anchor(
+    local_sender: &mpsc::Sender<DirectoryRequest>,
+    network_sender: &mpsc::SyncSender<DirectoryRequest>,
+    state: &SharedSessions,
+    tab_id: TabId,
+    location: NavigationLocation,
+    kind: NavigationKind,
+    anchor: Option<PathBuf>,
+) -> bool {
     match location {
         NavigationLocation::Home => state
             .lock()
@@ -4520,9 +4722,15 @@ fn submit_location_navigation(
                 (tab.kind == TabKind::Files).then(|| tab.navigate_home(kind))
             })
             .is_some(),
-        NavigationLocation::Directory(path) => {
-            submit_path_navigation(local_sender, network_sender, state, tab_id, path, kind)
-        }
+        NavigationLocation::Directory(path) => submit_path_navigation_with_anchor(
+            local_sender,
+            network_sender,
+            state,
+            tab_id,
+            path,
+            kind,
+            anchor,
+        ),
         NavigationLocation::Library(library) => {
             submit_library_navigation(local_sender, state, tab_id, library, kind)
         }
@@ -5378,30 +5586,156 @@ fn active_write_target(app: &AppState, window_id: WindowId) -> Result<(TabId, Pa
         None => Err(Texts::new(app.language).library_unavailable().to_owned()),
     }
 }
-fn create_default_folder(state: &WindowSessions, sender: &mpsc::Sender<FileOperationRequest>) {
+fn next_optimistic_folder_path(tab: &TabSession, parent: &Path, base_name: &str) -> PathBuf {
+    let exists = |candidate: &str| {
+        tab.entries.iter().any(|entry| {
+            entry
+                .original_name
+                .to_string_lossy()
+                .eq_ignore_ascii_case(candidate)
+        })
+    };
+    if !exists(base_name) {
+        return parent.join(base_name);
+    }
+    for index in 2..=10_000_u32 {
+        let candidate = format!("{base_name} ({index})");
+        if !exists(&candidate) {
+            return parent.join(candidate);
+        }
+    }
+    parent.join(base_name)
+}
+
+fn paths_share_volume(source: &Path, destination: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let (Some(Component::Prefix(left)), Some(Component::Prefix(right))) =
+        (source.components().next(), destination.components().next())
+    else {
+        return false;
+    };
+    match (left.kind(), right.kind()) {
+        (Prefix::Disk(a) | Prefix::VerbatimDisk(a), Prefix::Disk(b) | Prefix::VerbatimDisk(b)) => {
+            a.eq_ignore_ascii_case(&b)
+        }
+        (
+            Prefix::UNC(server_a, share_a) | Prefix::VerbatimUNC(server_a, share_a),
+            Prefix::UNC(server_b, share_b) | Prefix::VerbatimUNC(server_b, share_b),
+        ) => {
+            server_a
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&server_b.to_string_lossy())
+                && share_a
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&share_b.to_string_lossy())
+        }
+        _ => false,
+    }
+}
+
+fn optimistic_removal_source_paths(
+    kind: FileOperationKind,
+    items: &[OperationItem],
+) -> Vec<PathBuf> {
+    match kind {
+        FileOperationKind::RecycleDelete => items
+            .iter()
+            .filter_map(|item| item.source.clone())
+            .collect(),
+        FileOperationKind::Move => items
+            .iter()
+            .filter_map(|item| {
+                let source = item.source.as_ref()?;
+                let destination = item.destination.as_ref()?;
+                let same_parent =
+                    source
+                        .parent()
+                        .zip(destination.parent())
+                        .is_some_and(|(a, b)| {
+                            a.to_string_lossy()
+                                .eq_ignore_ascii_case(&b.to_string_lossy())
+                        });
+                (paths_share_volume(source, destination) && !same_parent).then(|| source.clone())
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn create_default_folder(
+    state: &WindowSessions,
+    sender: &mpsc::Sender<FileOperationRequest>,
+) -> Option<(TabId, RequestId, EntryId)> {
     let target = state.lock().ok().and_then(|mut app| {
-        let name = match app.language {
+        let base_name = match app.language {
             Language::Chinese => "新建文件夹",
             Language::English => "New folder",
         };
         match active_write_target(&app, state.window_id) {
-            Ok((tab_id, parent)) => Some((tab_id, parent.join(name))),
+            Ok((tab_id, parent)) => {
+                let optimistic = app.tab(tab_id).is_some_and(|tab| {
+                    tab.page_source == PageSource::Directory
+                        && tab.load_state == LoadState::Complete
+                });
+                let path = if optimistic {
+                    app.tab(tab_id)
+                        .map(|tab| next_optimistic_folder_path(tab, &parent, base_name))
+                        .unwrap_or_else(|| parent.join(base_name))
+                } else {
+                    parent.join(base_name)
+                };
+                Some((tab_id, path, optimistic))
+            }
             Err(message) => {
                 app.operation_errors.push(message);
                 None
             }
         }
     });
-    if let Some((tab_id, path)) = target {
-        let _ = enqueue_operation(
-            &state.shared,
-            sender,
-            tab_id,
-            FileOperationKind::CreateFolder,
-            vec![OperationItem::pending(None, Some(path))],
-            None,
-        );
+    let (tab_id, path, optimistic) = target?;
+    let operation_id = enqueue_operation(
+        &state.shared,
+        sender,
+        tab_id,
+        FileOperationKind::CreateFolder,
+        vec![OperationItem::pending(None, Some(path.clone()))],
+        None,
+    )?;
+    if !optimistic {
+        return None;
     }
+    let mut app = state.lock().ok()?;
+    let request_id = app.tab(tab_id).map(TabSession::latest_request)?;
+    let entry_id = app
+        .tab_mut(tab_id)?
+        .insert_optimistic_directory(path.clone())?;
+    let input = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let selection_end = input.len();
+    app.optimistic_creates.insert(
+        operation_id,
+        OptimisticCreate {
+            window_id: state.window_id,
+            tab_id,
+            request_id,
+            entry_id,
+            path,
+            deferred_rename: None,
+        },
+    );
+    app.pending_rename_ui.insert(
+        state.window_id,
+        PendingRenameUi {
+            tab_id,
+            request_id,
+            entry_id,
+            input,
+            selection_end,
+        },
+    );
+    Some((tab_id, request_id, entry_id))
 }
 fn request_clipboard_write(
     state: &WindowSessions,
@@ -11908,42 +12242,144 @@ fn dispatch_drop_operation(
     });
 }
 
+fn apply_optimistic_quick_access(
+    app: &mut AppState,
+    path: &Path,
+    pin: bool,
+) -> (u64, Vec<KnownLocation>) {
+    let previous_pinned = app
+        .sidebar
+        .iter()
+        .filter(|location| location.kind == KnownLocationKind::Pinned)
+        .cloned()
+        .collect::<Vec<_>>();
+    let target_key = path.to_string_lossy();
+    if pin {
+        let already_pinned = app.sidebar.iter().any(|location| {
+            location.kind == KnownLocationKind::Pinned
+                && location
+                    .path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&target_key)
+        });
+        if !already_pinned {
+            let label = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| display_path(path));
+            let insert_at = app
+                .sidebar
+                .iter()
+                .position(|location| location.kind == KnownLocationKind::Drive)
+                .unwrap_or(app.sidebar.len());
+            app.sidebar.insert(
+                insert_at,
+                KnownLocation {
+                    label,
+                    path: path.to_path_buf(),
+                    kind: KnownLocationKind::Pinned,
+                    drive_root: None,
+                },
+            );
+        }
+    } else {
+        app.sidebar.retain(|location| {
+            !(location.kind == KnownLocationKind::Pinned
+                && location
+                    .path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&target_key))
+        });
+    }
+    app.quick_access_generation = app.quick_access_generation.wrapping_add(1).max(1);
+    (app.quick_access_generation, previous_pinned)
+}
+
+fn reconcile_quick_access_change(
+    app: &mut AppState,
+    generation: u64,
+    pending_path: &Path,
+    previous_pinned: Vec<KnownLocation>,
+    result: Result<(), String>,
+    refreshed: Option<Vec<KnownLocation>>,
+) -> bool {
+    app.quick_access_pending.remove(pending_path);
+    let failed = result.is_err();
+    if let Err(error) = result {
+        app.operation_errors
+            .push(format!("quick access operation failed: {error}"));
+    }
+    if app.quick_access_generation != generation {
+        return false;
+    }
+    let next_pinned = if failed {
+        refreshed
+            .filter(|locations| !locations.is_empty())
+            .unwrap_or(previous_pinned)
+    } else if let Some(locations) = refreshed {
+        locations
+    } else {
+        return false;
+    };
+    app.sidebar
+        .retain(|location| location.kind == KnownLocationKind::Drive);
+    app.sidebar.splice(0..0, next_pinned);
+    true
+}
+
 fn submit_quick_access_change(state: SharedSessions, path: PathBuf, pin: bool) {
     let pending_path = path.clone();
-    {
+    let (generation, previous_pinned) = {
         let Ok(mut app) = state.lock() else { return };
         if !app.quick_access_pending.insert(pending_path.clone()) {
             return;
         }
-        app.quick_access_generation = app.quick_access_generation.wrapping_add(1).max(1);
-    }
+        apply_optimistic_quick_access(&mut app, &path, pin)
+    };
+    refresh_all_windows(&state, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
     thread::spawn(move || {
         let result = if pin {
             platform::windows::quick_access::pin(&path)
         } else {
             platform::windows::quick_access::unpin(&path)
-        };
-        let refreshed = platform::explorer_pinned_locations().unwrap_or_default();
+        }
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+        let refreshed = platform::explorer_pinned_locations().ok();
         let state_for_ui = state.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            let succeeded = result.is_ok();
+            let log_result = result.clone();
             if let Ok(mut app) = state_for_ui.lock() {
-                app.quick_access_pending.remove(&pending_path);
-                app.sidebar
-                    .retain(|location| location.kind == KnownLocationKind::Drive);
-                app.sidebar.splice(0..0, refreshed);
-                if let Err(ref error) = result {
-                    app.operation_errors
-                        .push(format!("quick access operation failed: {error}"));
-                }
+                reconcile_quick_access_change(
+                    &mut app,
+                    generation,
+                    &pending_path,
+                    previous_pinned,
+                    result,
+                    refreshed,
+                );
                 eprintln!(
                     "{{\"event\":\"quick_access_operation_finished\",\"pin\":{pin},\"path\":{:?},\"result\":{:?}}}",
-                    path, result
+                    path, log_result
                 );
             }
             refresh_all_windows(
                 &state_for_ui,
-                RefreshRegions::SIDEBAR | RefreshRegions::HOME,
+                RefreshRegions::SIDEBAR | RefreshRegions::HOME | RefreshRegions::STATUS,
             );
+            if succeeded
+                && pin
+                && let Some(ui) = WINDOW_RUNTIMES.with_borrow(|runtimes| {
+                    runtimes
+                        .values()
+                        .next()
+                        .map(|runtime| runtime.ui.clone_strong())
+                })
+            {
+                start_sidebar_icon_loader(&ui, state_for_ui.clone());
+            }
         });
     });
 }
@@ -12617,14 +13053,41 @@ fn wire_confirmation_windows(
         }
         if let Some(location) = imported_remove {
             let state = state_for_delete.shared.clone();
+            let removed_index = state.lock().ok().and_then(|mut app| {
+                let index = app
+                    .imported_network_locations
+                    .iter()
+                    .position(|candidate| candidate.id == location.id)?;
+                app.imported_network_locations.remove(index);
+                app.network_location_generation =
+                    app.network_location_generation.wrapping_add(1).max(1);
+                Some(index)
+            });
+            refresh_all_windows(&state, RefreshRegions::SIDEBAR | RefreshRegions::HOME);
             thread::spawn(move || {
                 if let Err(error) = mutate_imported_network_location(&location, None) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Ok(mut app) = state.lock() {
+                            if !app
+                                .imported_network_locations
+                                .iter()
+                                .any(|candidate| candidate.id == location.id)
+                            {
+                                let insert_at = removed_index
+                                    .unwrap_or(app.imported_network_locations.len())
+                                    .min(app.imported_network_locations.len());
+                                app.imported_network_locations.insert(insert_at, location);
+                                app.network_location_generation =
+                                    app.network_location_generation.wrapping_add(1).max(1);
+                            }
                             app.operation_errors.push(format!(
                                 "Failed to remove Explorer network location: {error}"
                             ));
                         }
+                        refresh_all_windows(
+                            &state,
+                            RefreshRegions::SIDEBAR | RefreshRegions::HOME | RefreshRegions::STATUS,
+                        );
                     });
                 }
             });
@@ -13176,14 +13639,39 @@ fn wire_network_location_rename_window(ui: &NetworkLocationRenameWindow, state: 
         if let Some(location) = imported {
             let state_for_result = state.clone();
             let name = name.to_string();
+            let previous_name = location.display_name.clone();
+            if let Ok(mut app) = state.lock()
+                && let Some(entry) = app
+                    .imported_network_locations
+                    .iter_mut()
+                    .find(|candidate| candidate.id == location.id)
+            {
+                entry.display_name = name.clone();
+                app.network_location_generation =
+                    app.network_location_generation.wrapping_add(1).max(1);
+            }
             thread::spawn(move || {
                 if let Err(error) = mutate_imported_network_location(&location, Some(&name)) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Ok(mut app) = state_for_result.lock() {
+                            if let Some(entry) = app
+                                .imported_network_locations
+                                .iter_mut()
+                                .find(|candidate| candidate.id == location.id)
+                                && entry.display_name == name
+                            {
+                                entry.display_name = previous_name;
+                                app.network_location_generation =
+                                    app.network_location_generation.wrapping_add(1).max(1);
+                            }
                             app.operation_errors.push(format!(
                                 "Failed to rename Explorer network location: {error}"
                             ));
                         }
+                        refresh_all_windows(
+                            &state_for_result,
+                            RefreshRegions::SIDEBAR | RefreshRegions::HOME | RefreshRegions::STATUS,
+                        );
                     });
                 }
             });
@@ -15043,6 +15531,7 @@ fn pending_focus_is_valid(app: &AppState, tab_id: TabId, pending: &PendingFocus)
     }
     match pending.action {
         PendingFocusAction::Select => true,
+        PendingFocusAction::Anchor { window_id } => app.window_for_tab(tab_id) == Some(window_id),
         PendingFocusAction::Reveal { window_id } | PendingFocusAction::Rename { window_id } => {
             app.window_for_tab(tab_id) == Some(window_id)
                 && app
@@ -15500,10 +15989,50 @@ fn start_file_operation_event_pump(
                             undo_failure,
                             containment_notice,
                             rename_update,
+                            optimistic_refresh_tabs,
+                            skip_reload_tabs,
+                            cancel_optimistic_rename_windows,
+                            deferred_rename_to_enqueue,
                         }) = finish_file_operation(&state, event)
                         else {
                             return;
                         };
+                        for (window_id, entry_id) in cancel_optimistic_rename_windows {
+                            if let Some(ui) = window_ui(window_id)
+                                && ui.get_rename_editing()
+                                && ui.get_rename_entry_id() == entry_id.0 as i32
+                            {
+                                ui.set_rename_submitting(false);
+                                ui.set_rename_editing(false);
+                            }
+                        }
+                        if let Some(deferred) = deferred_rename_to_enqueue
+                            && let Some(parent) = deferred.source_path.parent()
+                        {
+                            let destination = parent.join(&deferred.new_name);
+                            if let Some(rename_id) = enqueue_operation(
+                                &state,
+                                &sender,
+                                deferred.target.tab.tab_id,
+                                FileOperationKind::Rename,
+                                vec![OperationItem::pending(
+                                    Some(deferred.source_path),
+                                    Some(destination),
+                                )],
+                                None,
+                            ) && let Ok(mut app) = state.lock()
+                            {
+                                app.submitted_renames.insert(
+                                    rename_id,
+                                    rename_submission::Submission::new(
+                                        deferred.target,
+                                        deferred.new_name,
+                                        deferred.selection_end,
+                                        deferred.previous_display_name,
+                                    ),
+                                );
+                            }
+                        }
                         if let Some((window_id, language, message)) = containment_notice
                             && let Some(ui) = window_ui(window_id)
                         {
@@ -15546,6 +16075,13 @@ fn start_file_operation_event_pump(
                             &shortcut_sender,
                             &thumbnail_scheduler,
                         );
+                        for tab_id in optimistic_refresh_tabs {
+                            refresh_tab_window_regions(
+                                &state,
+                                tab_id,
+                                RefreshRegions::FILES | RefreshRegions::STATUS,
+                            );
+                        }
                         refresh_operation_badges(&state);
                         let affected_roots = affected_drive_roots(&affected);
                         if !affected_roots.is_empty() {
@@ -15555,11 +16091,12 @@ fn start_file_operation_event_pump(
                                 Duration::ZERO,
                             );
                         }
-                        refresh_affected_tabs(
+                        refresh_affected_tabs_excluding(
                             &directory_sender,
                             &network_directory_sender,
                             &state,
                             &affected,
+                            &skip_reload_tabs,
                         );
                         if let Some((submission, error)) = completed_rename
                             && let Some(ui) = window_ui(submission.window_id())
@@ -15702,12 +16239,25 @@ fn refresh_affected_tabs(
     state: &SharedSessions,
     directories: &[PathBuf],
 ) {
+    refresh_affected_tabs_excluding(sender, network_sender, state, directories, &[]);
+}
+
+fn refresh_affected_tabs_excluding(
+    sender: &mpsc::Sender<DirectoryRequest>,
+    network_sender: &mpsc::SyncSender<DirectoryRequest>,
+    state: &SharedSessions,
+    directories: &[PathBuf],
+    excluded_tabs: &[TabId],
+) {
     let targets = {
         let app = state.lock().expect("app state mutex is not poisoned");
         app.windows
             .values()
             .flat_map(|window| window.tabs.values())
             .filter_map(|tab| {
+                if excluded_tabs.contains(&tab.id) {
+                    return None;
+                }
                 let location = tab.visible_location()?.clone();
                 let affected = match &location {
                     NavigationLocation::Home | NavigationLocation::WebDav(_) => false,
@@ -16384,8 +16934,10 @@ fn apply_event(state: &SharedSessions, event: DirectoryEvent) -> DirectoryEventC
                         && pending.directory == path
                 });
             let invalid_reveal = pending_focus.as_ref().is_some_and(|pending| {
-                matches!(pending.action, PendingFocusAction::Reveal { .. })
-                    && !pending_focus_is_valid(&app, tab_id, pending)
+                matches!(
+                    pending.action,
+                    PendingFocusAction::Reveal { .. } | PendingFocusAction::Anchor { .. }
+                ) && !pending_focus_is_valid(&app, tab_id, pending)
             });
             if invalid_reveal {
                 app.focus_after_refresh.remove(&tab_id);

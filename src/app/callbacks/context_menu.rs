@@ -720,8 +720,25 @@ pub(super) fn build_command_invoker(
                     .is_some_and(|key| {
                         quick_menu_key_is_current(&state_for_context_command.shared, &key)
                     });
-                if current {
-                    create_default_folder(&state_for_context_command, &sender_for_context_command);
+                if current
+                    && let Some((tab_id, request_id, entry_id)) = create_default_folder(
+                        &state_for_context_command,
+                        &sender_for_context_command,
+                    )
+                    && let Some(ui) = weak.upgrade()
+                {
+                    refresh_regions(
+                        &ui,
+                        &state_for_context_command,
+                        RefreshRegions::FILES | RefreshRegions::STATUS,
+                    );
+                    reveal_entry(
+                        &ui,
+                        &state_for_context_command.shared,
+                        tab_id,
+                        request_id,
+                        entry_id,
+                    );
                 }
             }
             2 => request_clipboard_write(&state_for_context_command, &clipboard_for_context, false),
@@ -1349,11 +1366,11 @@ pub(super) fn build_command_invoker(
                 if let Some(mode) = ViewMode::from_storage_code((command - CMD_VIEW_BASE) as u8) {
                     let anchor = weak
                         .upgrade()
-                        .and_then(|ui| capture_zoom_anchor(&ui, 16.0, 0.0));
+                        .and_then(|ui| capture_view_mode_anchor(&ui, &state_for_context_command));
                     set_view_mode(&state_for_context_command, mode);
                     refresh_view_windows(&state_for_context_command, weak.upgrade().as_ref());
                     if let Some(ui) = weak.upgrade() {
-                        restore_zoom_anchor(&ui, anchor);
+                        restore_view_mode_focus(&ui, &state_for_context_command, anchor);
                         request_visible_file_images(
                             &ui,
                             &state_for_context_command.shared,

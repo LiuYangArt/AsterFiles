@@ -76,11 +76,23 @@ pub(super) fn wire_operations(
                 tab_id,
                 place,
             );
+            if let Some(ui) = weak_for_create.upgrade() {
+                refresh_regions(&ui, &state_for_create, RefreshRegions::STATUS);
+            }
         } else {
-            create_default_folder(&state_for_create, &sender_for_create);
-        }
-        if let Some(ui) = weak_for_create.upgrade() {
-            refresh_regions(&ui, &state_for_create, RefreshRegions::STATUS);
+            let optimistic = create_default_folder(&state_for_create, &sender_for_create);
+            if let Some(ui) = weak_for_create.upgrade() {
+                if let Some((tab_id, request_id, entry_id)) = optimistic {
+                    refresh_regions(
+                        &ui,
+                        &state_for_create,
+                        RefreshRegions::FILES | RefreshRegions::STATUS,
+                    );
+                    reveal_entry(&ui, &state_for_create.shared, tab_id, request_id, entry_id);
+                } else {
+                    refresh_regions(&ui, &state_for_create, RefreshRegions::STATUS);
+                }
+            }
         }
     });
     let state_for_properties = state.clone();

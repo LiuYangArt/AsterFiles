@@ -431,11 +431,11 @@ pub(super) fn wire_layout(ui: &AppWindow, state: &WindowSessions, workers: &Work
         let mode = view_mode_from_ui(mode);
         let anchor = weak
             .upgrade()
-            .and_then(|ui| capture_zoom_anchor(&ui, 16.0, 0.0));
+            .and_then(|ui| capture_view_mode_anchor(&ui, &state_for_view));
         set_view_mode(&state_for_view, mode);
         if let Some(ui) = weak.upgrade() {
             refresh_view_windows(&state_for_view, Some(&ui));
-            restore_zoom_anchor(&ui, anchor);
+            restore_view_mode_focus(&ui, &state_for_view, anchor);
             request_visible_file_images(
                 &ui,
                 &state_for_view.shared,

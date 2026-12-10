@@ -4,13 +4,14 @@ use super::file_operation_worker::{
     FileOperationEvent, FileOperationRequest, undo_source_kind, uses_local_recycle_batch,
 };
 use super::{
-    AppState, RefreshRegions, SharedSessions, ToastAction, ToastMeta, ToastTone, WindowId,
+    AppState, DeferredOptimisticRename, OptimisticRemovalEntry, RefreshRegions, SharedSessions,
+    ToastAction, ToastMeta, ToastTone, WindowId, actions, optimistic_removal_source_paths,
     queue_completed_focus, queue_completed_rename, refresh_all_windows, refresh_operation_badges,
-    undo_failure_message,
+    refresh_tab_window_regions, undo_failure_message,
 };
 use crate::{
     domain::{
-        TabId,
+        EntryId, LoadState, PageSource, TabId,
         file_operations::{
             FileOperationKind, ItemState, OperationId, OperationItem, OperationManager,
             OperationResource, OperationResult, OperationState, PermanentDeleteStage,
@@ -102,6 +103,24 @@ pub(super) fn fail_operation_dispatch(state: &SharedSessions, first: OperationId
             release_operation_directories(&mut app, kind, &items);
         }
         let _ = app.operations.finish(id, OperationState::Failed, result);
+        if let Some(submission) = app.submitted_renames.remove(&id) {
+            submission.rollback_optimistic_display_name(&mut app);
+        }
+        if let Some(create) = app.optimistic_creates.remove(&id)
+            && let Some(tab) = app.tab_mut(create.tab_id)
+            && tab.latest_request() == create.request_id
+        {
+            tab.remove_loaded_entries_by_path(std::slice::from_ref(&create.path));
+        }
+        if let Some(removals) = app.optimistic_removals.remove(&id) {
+            for removal in removals {
+                if let Some(tab) = app.tab_mut(removal.tab_id)
+                    && tab.latest_request() == removal.request_id
+                {
+                    tab.restore_loaded_entries(removal.entries);
+                }
+            }
+        }
         release_drop_staging(id);
         next = app.operations.start_next(resource).ok().flatten();
     }
@@ -229,7 +248,8 @@ pub(super) fn enqueue_operation(
         return None;
     }
     let resource = operation_resource(&items);
-    let (operation_id, request) = {
+    let optimistic_sources = optimistic_removal_source_paths(kind, &items);
+    let (operation_id, request, optimistic_tabs) = {
         let mut app = state.lock().expect("app state mutex is not poisoned");
         if app.tab(origin_tab).is_none() {
             drop(app);
@@ -249,7 +269,63 @@ pub(super) fn enqueue_operation(
         }
         app.operations
             .set_undo_source_manifests(operation_id, undo_source_manifests);
+        let mut optimistic_tabs = Vec::new();
+        if !optimistic_sources.is_empty() {
+            let mut removals = Vec::new();
+            let candidate_tabs = app
+                .windows
+                .values()
+                .flat_map(|window| window.tabs.values())
+                .filter_map(|tab| {
+                    (tab.page_source == PageSource::Directory
+                        && tab.load_state == LoadState::Complete)
+                        .then(|| {
+                            tab.visible_path()
+                                .map(|dir| (tab.id, tab.latest_request(), dir.to_path_buf()))
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>();
+            for (tab_id, request_id, dir) in candidate_tabs {
+                let matching = optimistic_sources
+                    .iter()
+                    .filter(|src| {
+                        src.parent().is_some_and(|parent| {
+                            parent
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case(&dir.to_string_lossy())
+                        })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if matching.is_empty() {
+                    continue;
+                }
+                if let Some(tab) = app.tab_mut(tab_id) {
+                    let removed = tab.remove_loaded_entries_by_path(&matching);
+                    if !removed.is_empty() {
+                        optimistic_tabs.push(tab_id);
+                        removals.push(OptimisticRemovalEntry {
+                            tab_id,
+                            request_id,
+                            entries: removed,
+                        });
+                    }
+                }
+            }
+            if !removals.is_empty() {
+                app.optimistic_removals.insert(operation_id, removals);
+            }
+        }
         if app.operations.active_id(resource).is_some() {
+            drop(app);
+            for tab_id in optimistic_tabs {
+                refresh_tab_window_regions(
+                    state,
+                    tab_id,
+                    RefreshRegions::FILES | RefreshRegions::STATUS,
+                );
+            }
             return Some(operation_id);
         }
         let request = app
@@ -272,8 +348,15 @@ pub(super) fn enqueue_operation(
                 register_operation_directories(&mut app, request.kind, &request.items);
                 Some(request)
             });
-        (operation_id, request)
+        (operation_id, request, optimistic_tabs)
     };
+    for tab_id in optimistic_tabs {
+        refresh_tab_window_regions(
+            state,
+            tab_id,
+            RefreshRegions::FILES | RefreshRegions::STATUS,
+        );
+    }
     refresh_operation_badges(state);
     if let Some(request) = request
         && sender.send(request).is_err()
@@ -540,6 +623,10 @@ pub(super) struct OperationCompletion {
     pub(super) clear_completed_cut: Vec<PathBuf>,
     pub(super) undo_failure: Option<String>,
     pub(super) containment_notice: Option<(WindowId, Language, &'static str)>,
+    pub(super) optimistic_refresh_tabs: Vec<TabId>,
+    pub(super) skip_reload_tabs: Vec<TabId>,
+    pub(super) cancel_optimistic_rename_windows: Vec<(WindowId, EntryId)>,
+    pub(super) deferred_rename_to_enqueue: Option<DeferredOptimisticRename>,
 }
 
 pub(super) fn self_containment_notice(
@@ -706,14 +793,107 @@ pub(super) fn finish_file_operation(
         affected.sort();
         affected.dedup();
         app.conflict_responses.remove(&id);
+        let mut optimistic_refresh_tabs = Vec::new();
+        let mut skip_reload_tabs = Vec::new();
+        let mut cancel_optimistic_rename_windows = Vec::new();
+        let mut deferred_rename_to_enqueue = None;
         if kind == FileOperationKind::CreateFolder {
-            if let (Some(origin_tab), Some(target)) =
+            if let Some(create) = app.optimistic_creates.remove(&id) {
+                if let Some(actual_target) = completed_targets.first().cloned() {
+                    let still_present = app.tab(create.tab_id).is_some_and(|tab| {
+                        tab.latest_request() == create.request_id
+                            && tab.visible_entry(create.entry_id).is_some()
+                    });
+                    if still_present {
+                        if actual_target != create.path
+                            && let Some(tab) = app.tab_mut(create.tab_id)
+                        {
+                            let _ = tab.rename_loaded_entry(&create.path, &actual_target);
+                            optimistic_refresh_tabs.push(create.tab_id);
+                        }
+                        skip_reload_tabs.push(create.tab_id);
+                        if let Some((new_name, selection_end)) = create.deferred_rename {
+                            let actual_name = actual_target
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            if new_name != actual_name {
+                                if let Some(tab) = app.tab_mut(create.tab_id) {
+                                    let _ = tab
+                                        .set_entry_display_name(create.entry_id, new_name.clone());
+                                }
+                                deferred_rename_to_enqueue = Some(DeferredOptimisticRename {
+                                    target: actions::EntryTarget {
+                                        tab: actions::ActionTarget {
+                                            window_id: create.window_id,
+                                            tab_id: create.tab_id,
+                                            request_id: create.request_id,
+                                        },
+                                        entry_id: create.entry_id,
+                                    },
+                                    source_path: actual_target,
+                                    new_name,
+                                    selection_end,
+                                    previous_display_name: actual_name,
+                                });
+                            }
+                        }
+                    } else if let Some(origin_tab) = origin_tab {
+                        queue_completed_rename(&mut app, origin_tab, actual_target);
+                    }
+                } else {
+                    if let Some(tab) = app.tab_mut(create.tab_id)
+                        && tab.latest_request() == create.request_id
+                    {
+                        let removed =
+                            tab.remove_loaded_entries_by_path(std::slice::from_ref(&create.path));
+                        if !removed.is_empty() {
+                            optimistic_refresh_tabs.push(create.tab_id);
+                        }
+                    }
+                    if app.rename_targets.get(&create.window_id).is_some_and(|t| {
+                        t.tab.tab_id == create.tab_id && t.entry_id == create.entry_id
+                    }) {
+                        app.rename_targets.remove(&create.window_id);
+                        cancel_optimistic_rename_windows.push((create.window_id, create.entry_id));
+                    }
+                }
+            } else if let (Some(origin_tab), Some(target)) =
                 (origin_tab, completed_targets.first().cloned())
             {
                 queue_completed_rename(&mut app, origin_tab, target);
             }
         } else if !local_rename {
             queue_completed_focus(&mut app, &completed_targets);
+        }
+        if let Some(removals) = app.optimistic_removals.remove(&id) {
+            let unremoved_sources = task_items
+                .iter()
+                .filter(|item| item.state != ItemState::Succeeded || item.error.is_some())
+                .filter_map(|item| item.source.as_ref())
+                .collect::<Vec<_>>();
+            if !unremoved_sources.is_empty() {
+                for removal in removals {
+                    let to_restore = removal
+                        .entries
+                        .into_iter()
+                        .filter(|entry| {
+                            unremoved_sources
+                                .iter()
+                                .any(|source| entry.path.matches(source))
+                        })
+                        .collect::<Vec<_>>();
+                    if to_restore.is_empty() {
+                        continue;
+                    }
+                    if let Some(tab) = app.tab_mut(removal.tab_id)
+                        && tab.latest_request() == removal.request_id
+                        && !tab.restore_loaded_entries(to_restore).is_empty()
+                    {
+                        optimistic_refresh_tabs.push(removal.tab_id);
+                    }
+                }
+            }
         }
         if kind == FileOperationKind::Undo {
             let failure = failed_undo_items
@@ -807,6 +987,10 @@ pub(super) fn finish_file_operation(
             undo_failure,
             containment_notice,
             rename_update,
+            optimistic_refresh_tabs,
+            skip_reload_tabs,
+            cancel_optimistic_rename_windows,
+            deferred_rename_to_enqueue,
         }
     };
     Some(completion)

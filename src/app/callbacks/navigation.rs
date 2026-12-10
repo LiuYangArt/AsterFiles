@@ -28,18 +28,26 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
             {
                 (true, None)
             } else {
-                (false, app.active().back_target().map(|path| (tab_id, path)))
+                let departing = app.active().visible_path().map(Path::to_path_buf);
+                let target = app.active().back_target().map(|location| {
+                    let anchor = location
+                        .directory_path()
+                        .and_then(|dir| departing_anchor_in_directory(dir, departing.as_deref()));
+                    (tab_id, location, anchor)
+                });
+                (false, target)
             }
         };
         let navigated = target.is_some();
-        if let Some((tab_id, path)) = target {
-            submit_location_navigation(
+        if let Some((tab_id, path, anchor)) = target {
+            submit_location_navigation_with_anchor(
                 &sender_for_back,
                 &network_sender_for_back,
                 &state_for_back,
                 tab_id,
                 path,
                 NavigationKind::Back,
+                anchor,
             );
         }
         if (restored || navigated)
@@ -87,6 +95,7 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
                 .lock()
                 .expect("app state mutex is not poisoned");
             let tab = app.active();
+            let departing = tab.visible_path().map(Path::to_path_buf);
             let stack = if is_back {
                 &tab.back_history()
             } else {
@@ -96,10 +105,19 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
             index
                 .and_then(|index| stack.iter().rev().nth(index))
                 .cloned()
-                .map(|path| (app.active_window_state().active_tab, path))
+                .map(|location| {
+                    let anchor = is_back
+                        .then(|| {
+                            location.directory_path().and_then(|dir| {
+                                departing_anchor_in_directory(dir, departing.as_deref())
+                            })
+                        })
+                        .flatten();
+                    (app.active_window_state().active_tab, location, anchor)
+                })
         };
-        if let Some((tab_id, path)) = target {
-            submit_location_navigation(
+        if let Some((tab_id, path, anchor)) = target {
+            submit_location_navigation_with_anchor(
                 &sender_for_history,
                 &network_sender_for_history,
                 &state_for_history,
@@ -110,6 +128,7 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
                 } else {
                     NavigationKind::Forward
                 },
+                anchor,
             );
             if let Some(ui) = weak.upgrade() {
                 refresh_ui(&ui, &state_for_history);
@@ -126,20 +145,21 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
             let app = state_for_up
                 .lock()
                 .expect("app state mutex is not poisoned");
-            app.active()
-                .visible_path()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .map(|path| (app.active_window_state().active_tab, path))
+            app.active().visible_path().and_then(|departing| {
+                let parent = departing.parent()?.to_path_buf();
+                let anchor = departing_anchor_in_directory(&parent, Some(departing));
+                Some((app.active_window_state().active_tab, parent, anchor))
+            })
         };
-        if let Some((tab_id, path)) = target {
-            submit_path_navigation(
+        if let Some((tab_id, path, anchor)) = target {
+            submit_path_navigation_with_anchor(
                 &sender_for_up,
                 &network_sender_for_up,
                 &state_for_up,
                 tab_id,
                 path,
                 NavigationKind::Normal,
+                anchor,
             );
             if let Some(ui) = weak.upgrade() {
                 refresh_ui(&ui, &state_for_up);

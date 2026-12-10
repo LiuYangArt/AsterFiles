@@ -351,8 +351,12 @@ pub(super) fn execute(
             }
             app.pending_shell_creates.remove(&window_id);
             app.pending_rename_ui.remove(&window_id);
-            app.focus_after_refresh.retain(|_, pending| !matches!(pending.action,
-                PendingFocusAction::Reveal { window_id: owner } | PendingFocusAction::Rename { window_id: owner } if owner == window_id));
+            app.focus_after_refresh.retain(|_, pending| {
+                !matches!(pending.action,
+                PendingFocusAction::Reveal { window_id: owner }
+                    | PendingFocusAction::Anchor { window_id: owner }
+                    | PendingFocusAction::Rename { window_id: owner } if owner == window_id)
+            });
             app.windows
                 .get_mut(&window_id)
                 .ok_or(ActionError::WindowClosed)?
