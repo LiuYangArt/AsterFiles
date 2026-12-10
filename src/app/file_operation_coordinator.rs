@@ -299,7 +299,7 @@ fn schedule_operation_notice_clear(state: SharedSessions, generation: u64) {
         });
     });
 }
-fn show_operation_notice(state: &SharedSessions, message: String) {
+pub(super) fn show_operation_notice(state: &SharedSessions, message: String) {
     let generation = {
         let mut app = state.lock().expect("app state mutex is not poisoned");
         app.operation_notice_generation = app.operation_notice_generation.wrapping_add(1).max(1);

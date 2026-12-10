@@ -254,6 +254,34 @@ mod windows_impl {
     pub fn open_path(path: &Path) -> std::io::Result<()> {
         shell_execute(path, None)
     }
+
+    pub fn open_properties(path: &Path) -> std::io::Result<()> {
+        use windows_sys::Win32::UI::{
+            Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::SW_SHOW,
+        };
+        let target = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let verb = "properties\0".encode_utf16().collect::<Vec<_>>();
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST,
+            lpVerb: verb.as_ptr(),
+            lpFile: target.as_ptr(),
+            nShow: SW_SHOW,
+            ..Default::default()
+        };
+        // SAFETY: `info` has exact `cbSize`, and both `verb` and `target` are NUL-terminated UTF-16 buffers kept alive through `ShellExecuteExW`.
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
     pub fn open_windows_credentials() -> std::io::Result<()> {
         shell_execute(
             Path::new("control.exe"),
@@ -463,8 +491,9 @@ mod windows_impl {
 #[cfg(windows)]
 #[allow(unused_imports)]
 pub use windows_impl::{
-    double_click_interval, explorer_pinned_locations, logical_drive_locations, open_path, open_url,
-    open_windows_credentials, request_folder_access, resolve_shortcut_target,
+    double_click_interval, explorer_pinned_locations, logical_drive_locations, open_path,
+    open_properties, open_url, open_windows_credentials, request_folder_access,
+    resolve_shortcut_target,
 };
 
 #[cfg(windows)]

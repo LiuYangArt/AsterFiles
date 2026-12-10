@@ -40,6 +40,17 @@ export component OperationWindow inherits Window {
 
     changed dark-theme => { VisualStyle.dark-theme = root.dark-theme; }
 
+    forward-focus: operation-focus;
+    operation-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
     VerticalLayout {
         StandaloneTitleBar { title: root.text-file-operations; close-label: root.text-window-close; close-requested => { root.close(); } drag-window => { root.drag-window(); } }
         Rectangle {
@@ -110,5 +121,6 @@ export component OperationWindow inherits Window {
                 }
             }
         }
+    }
     }
 }

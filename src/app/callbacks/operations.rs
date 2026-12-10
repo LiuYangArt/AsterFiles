@@ -25,6 +25,88 @@ pub(super) fn wire_operations(
     ui.on_copy_selection(move |cut| {
         request_clipboard_write(&state_for_copy, &clipboard_for_copy, cut);
     });
+    let state_for_copy_paths = state.clone();
+    let clipboard_for_copy_paths = clipboard_sender.clone();
+    ui.on_copy_selected_paths(move || {
+        let payload = state_for_copy_paths.lock().ok().and_then(|app| {
+            let tab = app.active();
+            let mut paths = tab
+                .selected
+                .iter()
+                .filter_map(|id| tab.visible_entry(*id))
+                .map(|entry| display_path(&entry.path()))
+                .collect::<Vec<_>>();
+            if paths.is_empty()
+                && let Some(entry) = tab.focused.and_then(|id| tab.visible_entry(id))
+            {
+                paths.push(display_path(&entry.path()));
+            }
+            if paths.is_empty()
+                && let Some(path) = tab.visible_path()
+            {
+                paths.push(display_path(path));
+            }
+            (!paths.is_empty()).then(|| {
+                let count = paths.len();
+                let notice = Texts::new(app.language).copied_paths(count);
+                (std::ffi::OsString::from(paths.join("\r\n")), notice)
+            })
+        });
+        if let Some((text, notice)) = payload {
+            let _ = clipboard_for_copy_paths.send(ClipboardRequest::WriteText { text });
+            file_operation_coordinator::show_operation_notice(&state_for_copy_paths.shared, notice);
+        }
+    });
+    let weak_for_create = ui.as_weak();
+    let state_for_create = state.clone();
+    let sender_for_create = operation_sender.clone();
+    let directory_for_create = workers.directory.clone();
+    ui.on_create_default_folder(move || {
+        let remote = state_for_create.lock().ok().and_then(|app| {
+            let tab = app.active();
+            tab.visible_location()
+                .and_then(NavigationLocation::webdav_place)
+                .cloned()
+                .map(|place| (tab.id, place))
+        });
+        if let Some((tab_id, place)) = remote {
+            webdav_ui::start_create_folder(
+                state_for_create.shared.clone(),
+                directory_for_create.clone(),
+                tab_id,
+                place,
+            );
+        } else {
+            create_default_folder(&state_for_create, &sender_for_create);
+        }
+        if let Some(ui) = weak_for_create.upgrade() {
+            refresh_regions(&ui, &state_for_create, RefreshRegions::STATUS);
+        }
+    });
+    let state_for_properties = state.clone();
+    ui.on_open_selected_properties(move || {
+        let target = state_for_properties.lock().ok().and_then(|app| {
+            let tab = app.active();
+            if webdav_ui::location_is_remote(&app) {
+                return None;
+            }
+            let entry = tab
+                .focused
+                .and_then(|id| tab.visible_entry(id))
+                .or_else(|| tab.selected.first().and_then(|id| tab.visible_entry(*id)));
+            if let Some(entry) = entry {
+                return (entry.webdav.is_none()).then(|| entry.path());
+            }
+            tab.visible_path().map(Path::to_path_buf)
+        });
+        if let Some(path) = target {
+            thread::spawn(move || {
+                if let Err(error) = platform::open_properties(&path) {
+                    eprintln!("unable to open properties: {error}");
+                }
+            });
+        }
+    });
     let state_for_paste = state.clone();
     let clipboard_for_paste = clipboard_sender;
     let directory_for_paste = workers.directory.clone();

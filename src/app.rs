@@ -2995,6 +2995,9 @@ enum ClipboardRequest {
         paths: Vec<PathBuf>,
         cut: bool,
     },
+    WriteText {
+        text: std::ffi::OsString,
+    },
     CancelCut {
         paths: Vec<PathBuf>,
         sequence: u32,
@@ -3506,6 +3509,34 @@ pub fn run(
     );
     wire_network_location_rename_window(&network_location_rename_ui, state.clone());
     webdav_ui::wire_window(&webdav_location_ui, state.clone());
+    {
+        let weak = network_login_ui.as_weak();
+        wire_dialog_escape(&network_login_ui, move || {
+            if let Some(ui) = weak.upgrade()
+                && !ui.get_busy()
+            {
+                ui.invoke_safe_cancel();
+            }
+        });
+        let weak = network_location_rename_ui.as_weak();
+        wire_dialog_escape(&network_location_rename_ui, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_safe_cancel();
+            }
+        });
+        let weak = webdav_location_ui.as_weak();
+        wire_dialog_escape(&webdav_location_ui, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_safe_cancel();
+            }
+        });
+        let weak = operation_ui.as_weak();
+        wire_dialog_escape(&operation_ui, move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.hide();
+            }
+        });
+    }
     wire_debug_showcase(
         &ui,
         &operation_ui,
@@ -7152,7 +7183,15 @@ fn begin_shell_menu_load_for(
     }
 }
 fn built_in_folder_row(language: Language) -> ContextCommandRow {
-    quick_menu_row(1, 0, Texts::new(language).folder(), true, false, false)
+    with_hint(
+        quick_menu_row(1, 0, Texts::new(language).folder(), true, false, false),
+        "Ctrl+Shift+N",
+    )
+}
+
+fn with_hint(mut row: ContextCommandRow, hint: &str) -> ContextCommandRow {
+    row.hint = hint.into();
+    row
 }
 
 fn quick_menu_row(
@@ -7248,7 +7287,10 @@ fn built_in_context_rows(
                 false,
                 true,
             ),
-            quick_menu_row(CMD_REFRESH, 0, zh("刷新", "Refresh"), true, false, false),
+            with_hint(
+                quick_menu_row(CMD_REFRESH, 0, zh("刷新", "Refresh"), true, false, false),
+                "F5",
+            ),
             quick_menu_separator(),
         ]);
         let view_labels = [
@@ -7418,47 +7460,27 @@ fn built_in_context_rows(
                 false,
             ));
         }
-        rows.push(quick_menu_row(
-            2,
-            0,
-            zh("复制", "Copy"),
-            selected > 0,
-            false,
-            false,
+        rows.push(with_hint(
+            quick_menu_row(2, 0, zh("复制", "Copy"), selected > 0, false, false),
+            "Ctrl+C",
         ));
-        rows.push(quick_menu_row(
-            3,
-            0,
-            zh("剪切", "Cut"),
-            selected > 0,
-            false,
-            false,
+        rows.push(with_hint(
+            quick_menu_row(3, 0, zh("剪切", "Cut"), selected > 0, false, false),
+            "Ctrl+X",
         ));
     }
-    rows.push(quick_menu_row(
-        4,
-        0,
-        zh("粘贴", "Paste"),
-        can_paste,
-        false,
-        false,
+    rows.push(with_hint(
+        quick_menu_row(4, 0, zh("粘贴", "Paste"), can_paste, false, false),
+        "Ctrl+V",
     ));
     if !background {
-        rows.push(quick_menu_row(
-            5,
-            0,
-            zh("重命名", "Rename"),
-            selected == 1,
-            false,
-            false,
+        rows.push(with_hint(
+            quick_menu_row(5, 0, zh("重命名", "Rename"), selected == 1, false, false),
+            "F2",
         ));
-        rows.push(quick_menu_row(
-            6,
-            0,
-            zh("删除", "Delete"),
-            selected > 0,
-            false,
-            false,
+        rows.push(with_hint(
+            quick_menu_row(6, 0, zh("删除", "Delete"), selected > 0, false, false),
+            "Del",
         ));
     }
     (rows, submenus)
@@ -11246,9 +11268,49 @@ fn wire_mouse_navigation(
                         }
                         true
                     }
+                    _ if control
+                        && shift
+                        && !alt
+                        && !editing_address
+                        && character.is_some_and(|value| value.eq_ignore_ascii_case("t")) =>
+                    {
+                        ui.invoke_restore_tab();
+                        true
+                    }
+                    Key::Named(NamedKey::Tab) if control && !alt && !editing_address => {
+                        ui.invoke_switch_tab_relative(if shift { -1 } else { 1 });
+                        true
+                    }
+                    _ if control
+                        && !alt
+                        && !shift
+                        && !editing_address
+                        && character
+                            .and_then(|value| value.chars().next())
+                            .is_some_and(|c| c.is_ascii_digit() && c != '0') =>
+                    {
+                        if let Some(slot) = character
+                            .and_then(|value| value.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                        {
+                            ui.invoke_switch_tab_slot(slot as i32);
+                        }
+                        true
+                    }
+                    _ if control
+                        && !alt
+                        && !shift
+                        && !editing_address
+                        && character == Some(",") =>
+                    {
+                        ui.invoke_open_settings();
+                        true
+                    }
                     _ if ((control
                         && !alt
-                        && character.is_some_and(|value| value.eq_ignore_ascii_case("l")))
+                        && character.is_some_and(|value| {
+                            value.eq_ignore_ascii_case("l") || value.eq_ignore_ascii_case("f")
+                        }))
                         || (alt
                             && !control
                             && character.is_some_and(|value| value.eq_ignore_ascii_case("d"))))
@@ -11256,6 +11318,52 @@ fn wire_mouse_navigation(
                         && !settings_active =>
                     {
                         ui.invoke_begin_search();
+                        true
+                    }
+                    _ if !settings_active
+                        && !editing_address
+                        && control
+                        && !alt
+                        && !shift
+                        && character.is_some_and(|value| value.eq_ignore_ascii_case("h")) =>
+                    {
+                        ui.invoke_toggle_hidden_files();
+                        true
+                    }
+                    _ if !settings_active
+                        && !editing_address
+                        && !ui.get_active_is_home()
+                        && control
+                        && shift
+                        && !alt
+                        && character.is_some_and(|value| value.eq_ignore_ascii_case("c")) =>
+                    {
+                        ui.invoke_copy_selected_paths();
+                        true
+                    }
+                    Key::Named(NamedKey::Enter)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && alt
+                            && !control
+                            && !shift =>
+                    {
+                        ui.invoke_open_selected_properties();
+                        true
+                    }
+                    Key::Named(NamedKey::Backspace)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && ui.get_file_list_keyboard_target()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        if ui.get_can_navigate_up() {
+                            ui.invoke_navigate_up();
+                        }
                         true
                     }
                     _ if !settings_active
@@ -11274,28 +11382,134 @@ fn wire_mouse_navigation(
                         ui.invoke_toggle_focused();
                         true
                     }
-                    Key::Named(NamedKey::ArrowUp)
-                        if !settings_active && !editing_address && !control && !alt =>
+                    Key::Named(NamedKey::ArrowLeft)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt
+                            && grid_focus_columns(
+                                ui.get_view_mode(),
+                                ui.get_grid_column_count(),
+                            ) > 1 =>
                     {
-                        ui.invoke_move_focus(-1, shift);
+                        if control && !shift {
+                            ui.invoke_move_focus_only(-1);
+                        } else if !control {
+                            ui.invoke_move_focus(-1, shift);
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowRight)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt
+                            && grid_focus_columns(
+                                ui.get_view_mode(),
+                                ui.get_grid_column_count(),
+                            ) > 1 =>
+                    {
+                        if control && !shift {
+                            ui.invoke_move_focus_only(1);
+                        } else if !control {
+                            ui.invoke_move_focus(1, shift);
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowUp)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
+                    {
+                        let step =
+                            grid_focus_columns(ui.get_view_mode(), ui.get_grid_column_count());
+                        if control && !shift {
+                            ui.invoke_move_focus_only(-step);
+                        } else if !control {
+                            ui.invoke_move_focus(-step, shift);
+                        }
                         true
                     }
                     Key::Named(NamedKey::ArrowDown)
-                        if !settings_active && !editing_address && !control && !alt =>
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
                     {
-                        ui.invoke_move_focus(1, shift);
+                        let step =
+                            grid_focus_columns(ui.get_view_mode(), ui.get_grid_column_count());
+                        if control && !shift {
+                            ui.invoke_move_focus_only(step);
+                        } else if !control {
+                            ui.invoke_move_focus(step, shift);
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::PageUp)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
+                    {
+                        let columns =
+                            grid_focus_columns(ui.get_view_mode(), ui.get_grid_column_count());
+                        let step = page_focus_step(
+                            ui.get_file_viewport_height(),
+                            ui.get_layout_row_height(),
+                            columns,
+                        );
+                        if control && !shift {
+                            ui.invoke_move_focus_only(-step);
+                        } else if !control {
+                            ui.invoke_move_focus(-step, shift);
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::PageDown)
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
+                    {
+                        let columns =
+                            grid_focus_columns(ui.get_view_mode(), ui.get_grid_column_count());
+                        let step = page_focus_step(
+                            ui.get_file_viewport_height(),
+                            ui.get_layout_row_height(),
+                            columns,
+                        );
+                        if control && !shift {
+                            ui.invoke_move_focus_only(step);
+                        } else if !control {
+                            ui.invoke_move_focus(step, shift);
+                        }
                         true
                     }
                     Key::Named(NamedKey::Home)
-                        if !settings_active && !editing_address && !control && !alt =>
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
                     {
-                        ui.invoke_focus_boundary(false, shift);
+                        if control && !shift {
+                            ui.invoke_focus_boundary_only(false);
+                        } else if !control {
+                            ui.invoke_focus_boundary(false, shift);
+                        }
                         true
                     }
                     Key::Named(NamedKey::End)
-                        if !settings_active && !editing_address && !control && !alt =>
+                        if !settings_active
+                            && !editing_address
+                            && !ui.get_active_is_home()
+                            && !alt =>
                     {
-                        ui.invoke_focus_boundary(true, shift);
+                        if control && !shift {
+                            ui.invoke_focus_boundary_only(true);
+                        } else if !control {
+                            ui.invoke_focus_boundary(true, shift);
+                        }
                         true
                     }
                     Key::Named(NamedKey::Enter)
@@ -11467,6 +11681,17 @@ fn wire_mouse_navigation(
                         && character.is_some_and(|value| value.eq_ignore_ascii_case("n")) =>
                     {
                         create_new_window(&ui, window_id, &senders, &confirmations, &state.shared);
+                        true
+                    }
+                    _ if control
+                        && shift
+                        && !alt
+                        && !settings_active
+                        && !editing_address
+                        && !ui.get_active_is_home()
+                        && character.is_some_and(|value| value.eq_ignore_ascii_case("n")) =>
+                    {
+                        ui.invoke_create_default_folder();
                         true
                     }
                     _ if control
@@ -12342,6 +12567,12 @@ fn wire_confirmation_windows(
 ) {
     for confirmation in [delete_ui, conflict_ui, exit_ui] {
         configure_confirmation_window(confirmation);
+        let weak = confirmation.as_weak();
+        wire_dialog_escape(confirmation, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_safe_cancel();
+            }
+        });
     }
 
     let delete_weak = delete_ui.as_weak();
@@ -12682,6 +12913,61 @@ fn wire_debug_showcase(
     });
 }
 
+fn wire_dialog_escape<T: slint::ComponentHandle>(ui: &T, on_escape: impl Fn() + 'static) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+    use winit::{
+        event::{ElementState, WindowEvent},
+        keyboard::{Key, NamedKey},
+    };
+    ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+        {
+            on_escape();
+            return EventResult::PreventDefault;
+        }
+        EventResult::Propagate
+    });
+}
+
+fn relative_tab_target(tab_order: &[TabId], active_tab: TabId, delta: i32) -> Option<TabId> {
+    if tab_order.len() <= 1 || delta == 0 {
+        return None;
+    }
+    let current = tab_order.iter().position(|id| *id == active_tab)? as isize;
+    let len = tab_order.len() as isize;
+    let next = (current + delta as isize).rem_euclid(len) as usize;
+    let target = tab_order[next];
+    (target != active_tab).then_some(target)
+}
+
+fn slot_tab_target(tab_order: &[TabId], active_tab: TabId, slot: i32) -> Option<TabId> {
+    if tab_order.is_empty() || !(1..=9).contains(&slot) {
+        return None;
+    }
+    let target = if slot == 9 {
+        *tab_order.last()?
+    } else {
+        *tab_order.get((slot - 1) as usize)?
+    };
+    (target != active_tab).then_some(target)
+}
+
+fn grid_focus_columns(view_mode: i32, grid_column_count: i32) -> i32 {
+    if matches!(view_mode, 2..=6) {
+        grid_column_count.max(1)
+    } else {
+        1
+    }
+}
+
+fn page_focus_step(viewport_height: f32, row_height: f32, columns: i32) -> i32 {
+    let rows = (viewport_height / row_height.max(1.0)).floor().max(1.0) as i32;
+    rows.saturating_mul(columns.max(1))
+}
+
 fn show_confirmation_window(
     ui: &AppWindow,
     operation_ui: Option<&OperationWindow>,
@@ -12693,6 +12979,7 @@ fn show_confirmation_window(
         confirmation_ui
             .window()
             .with_winit_window(|window| window.focus_window());
+        confirmation_ui.invoke_focus_default();
         return;
     }
     position_window_centered(ui, operation_ui, confirmation_ui);
@@ -12707,6 +12994,7 @@ fn show_confirmation_window(
     confirmation_ui
         .window()
         .with_winit_window(|window| window.focus_window());
+    confirmation_ui.invoke_focus_default();
 }
 
 /// 二级弹窗的显示路径：先按发起窗口定位，再显示并聚焦；已可见时只重新定位并聚焦。
@@ -13955,6 +14243,10 @@ fn spawn_clipboard_worker() -> (
                     cut,
                     sequence: platform::windows::clipboard::sequence_number(),
                 },
+                ClipboardRequest::WriteText { text } => {
+                    let _ = platform::windows::clipboard::write_text(&text);
+                    continue;
+                }
                 ClipboardRequest::Changed(sequence) => ClipboardEvent::Changed {
                     sequence: platform::windows::clipboard::sequence_number().max(sequence),
                     result: platform::windows::clipboard::read_file_list()

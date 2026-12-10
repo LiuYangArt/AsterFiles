@@ -243,6 +243,7 @@ pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &W
 
     let weak = ui.as_weak();
     let state_for_focus = state.clone();
+    let thumbnails_for_focus = workers.thumbnail.clone();
     ui.on_move_focus(move |delta, extend| {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_cancel_delayed_rename(true);
@@ -253,11 +254,34 @@ pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &W
         if let (Some(ui), Some((tab_id, changed))) = (weak.upgrade(), update) {
             update_file_rows(&ui, &state_for_focus, tab_id, &changed);
             update_selection_summary(&ui, &state_for_focus);
+            reveal_focused_entry(&ui, &state_for_focus, tab_id, &thumbnails_for_focus);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let state_for_focus_only = state.clone();
+    let thumbnails_for_focus_only = workers.thumbnail.clone();
+    ui.on_move_focus_only(move |delta| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_cancel_delayed_rename(true);
+        }
+        let update = mutate_active_selection(&state_for_focus_only, |tab| {
+            tab.move_focus_only(delta as isize);
+        });
+        if let (Some(ui), Some((tab_id, changed))) = (weak.upgrade(), update) {
+            update_file_rows(&ui, &state_for_focus_only, tab_id, &changed);
+            reveal_focused_entry(
+                &ui,
+                &state_for_focus_only,
+                tab_id,
+                &thumbnails_for_focus_only,
+            );
         }
     });
 
     let weak = ui.as_weak();
     let state_for_boundary = state.clone();
+    let thumbnails_for_boundary = workers.thumbnail.clone();
     ui.on_focus_boundary(move |last, extend| {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_cancel_delayed_rename(true);
@@ -268,6 +292,28 @@ pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &W
         if let (Some(ui), Some((tab_id, changed))) = (weak.upgrade(), update) {
             update_file_rows(&ui, &state_for_boundary, tab_id, &changed);
             update_selection_summary(&ui, &state_for_boundary);
+            reveal_focused_entry(&ui, &state_for_boundary, tab_id, &thumbnails_for_boundary);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let state_for_boundary_only = state.clone();
+    let thumbnails_for_boundary_only = workers.thumbnail.clone();
+    ui.on_focus_boundary_only(move |last| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_cancel_delayed_rename(true);
+        }
+        let update = mutate_active_selection(&state_for_boundary_only, |tab| {
+            tab.focus_boundary_only(last);
+        });
+        if let (Some(ui), Some((tab_id, changed))) = (weak.upgrade(), update) {
+            update_file_rows(&ui, &state_for_boundary_only, tab_id, &changed);
+            reveal_focused_entry(
+                &ui,
+                &state_for_boundary_only,
+                tab_id,
+                &thumbnails_for_boundary_only,
+            );
         }
     });
 
@@ -283,6 +329,22 @@ pub(super) fn wire_selection(ui: &AppWindow, state: &WindowSessions, workers: &W
             update_selection_summary(&ui, &state_for_toggle);
         }
     });
+}
+
+fn reveal_focused_entry(
+    ui: &AppWindow,
+    state: &WindowSessions,
+    tab_id: TabId,
+    scheduler: &ThumbnailScheduler,
+) {
+    let target = state.lock().ok().and_then(|app| {
+        let tab = app.tab(tab_id)?;
+        Some((tab.latest_request(), tab.focused?))
+    });
+    if let Some((request_id, entry_id)) = target {
+        reveal_entry(ui, &state.shared, tab_id, request_id, entry_id);
+        request_visible_file_images(ui, &state.shared, state.window_id, scheduler);
+    }
 }
 
 pub(super) fn wire_layout(ui: &AppWindow, state: &WindowSessions, workers: &WorkerSenders) {

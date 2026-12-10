@@ -259,4 +259,18 @@ pub(super) fn wire_settings(
             refresh_ui(&ui, &state_for_settings);
         }
     });
+
+    let weak = ui.as_weak();
+    let state_for_toggle_hidden = state.clone();
+    ui.on_toggle_hidden_files(move || {
+        let next = state_for_toggle_hidden.lock().ok().map(|app| {
+            (
+                !app.file_visibility.show_hidden,
+                app.file_visibility.show_system,
+            )
+        });
+        if let (Some(ui), Some((show_hidden, show_system))) = (weak.upgrade(), next) {
+            ui.invoke_change_file_visibility(show_hidden, show_system);
+        }
+    });
 }

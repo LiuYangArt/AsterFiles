@@ -195,3 +195,78 @@ fn issue_201_error_page_projection_shows_retry_and_back_except_permission_denied
     assert!(!ui.get_show_error_back());
     assert!(ui.get_show_request_access());
 }
+
+#[test]
+fn issue_202_focus_only_and_tab_navigation_and_quick_menu_hints_work() {
+    let mut tab = TabSession::new(TabId(1));
+    tab.load_state = LoadState::Complete;
+    tab.replace_entries(vec![
+        file_entry(1, "a.txt", Some(10), false),
+        file_entry(2, "b.txt", Some(20), false),
+        file_entry(3, "c.txt", Some(30), false),
+        file_entry(4, "d.txt", Some(40), false),
+    ]);
+    tab.move_focus(0, false);
+    assert_eq!(tab.focused, Some(EntryId(1)));
+    assert_eq!(tab.selected.as_ref(), &[EntryId(1)]);
+
+    tab.move_focus_only(2);
+    assert_eq!(tab.focused, Some(EntryId(3)));
+    assert_eq!(tab.selected.as_ref(), &[EntryId(1)]);
+    tab.toggle_focused();
+    assert_eq!(tab.selected.as_ref(), &[EntryId(1), EntryId(3)]);
+
+    tab.focus_boundary_only(true);
+    assert_eq!(tab.focused, Some(EntryId(4)));
+    assert_eq!(tab.selected.as_ref(), &[EntryId(1), EntryId(3)]);
+
+    let order = [TabId(10), TabId(20), TabId(30)];
+    assert_eq!(relative_tab_target(&order, TabId(10), 1), Some(TabId(20)));
+    assert_eq!(relative_tab_target(&order, TabId(10), -1), Some(TabId(30)));
+    assert_eq!(relative_tab_target(&order, TabId(30), 1), Some(TabId(10)));
+    assert_eq!(slot_tab_target(&order, TabId(10), 2), Some(TabId(20)));
+    assert_eq!(slot_tab_target(&order, TabId(10), 9), Some(TabId(30)));
+    assert_eq!(slot_tab_target(&order, TabId(10), 1), None);
+
+    assert_eq!(grid_focus_columns(0, 5), 1);
+    assert_eq!(grid_focus_columns(4, 5), 5);
+    assert_eq!(page_focus_step(400.0, 40.0, 3), 30);
+
+    assert_eq!(Texts::new(Language::Chinese).copied_paths(1), "已复制路径");
+    assert_eq!(
+        Texts::new(Language::Chinese).copied_paths(3),
+        "已复制 3 个路径"
+    );
+    assert_eq!(Texts::new(Language::English).copied_paths(1), "Copied path");
+    assert_eq!(
+        Texts::new(Language::English).copied_paths(2),
+        "Copied 2 paths"
+    );
+
+    let app = AppState::new_for_test(vec![PathBuf::from(r"C:\work")], 0, [0, 1, 2, 3]);
+    let (bg_rows, _) = built_in_context_rows(&app, true, true);
+    assert!(
+        bg_rows
+            .iter()
+            .any(|row| row.id == CMD_REFRESH && row.hint.as_str() == "F5")
+    );
+    assert!(
+        bg_rows
+            .iter()
+            .any(|row| row.id == 4 && row.hint.as_str() == "Ctrl+V")
+    );
+    assert_eq!(
+        built_in_folder_row(Language::Chinese).hint.as_str(),
+        "Ctrl+Shift+N"
+    );
+
+    let (entry_rows, _) = built_in_context_rows(&app, true, false);
+    for (id, expected) in [(2, "Ctrl+C"), (3, "Ctrl+X"), (5, "F2"), (6, "Del")] {
+        assert!(
+            entry_rows
+                .iter()
+                .any(|row| row.id == id && row.hint.as_str() == expected),
+            "expected hint {expected} for command {id}"
+        );
+    }
+}

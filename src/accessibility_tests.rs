@@ -539,3 +539,57 @@ fn issue_201_conflict_metadata_and_error_page_actions_are_accessible() {
         Some(false)
     );
 }
+
+#[test]
+fn issue_202_standalone_dialogs_support_escape_and_default_safe_focus() {
+    use crate::app::{
+        ConfirmationWindow, NetworkLocationRenameWindow, NetworkLoginWindow, WebDavLocationWindow,
+    };
+    use slint::platform::{Key, WindowEvent};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let send_escape = |window: &slint::Window| {
+        let text: slint::SharedString = Key::Escape.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+
+    for kind in [0, 1, 2] {
+        let dialog = ConfirmationWindow::new().unwrap();
+        dialog.set_kind(kind);
+        let cancelled = Rc::new(Cell::new(0));
+        let flag = cancelled.clone();
+        dialog.on_safe_cancel(move || flag.set(flag.get() + 1));
+        dialog.invoke_focus_default();
+        send_escape(dialog.window());
+        assert_eq!(
+            cancelled.get(),
+            1,
+            "ConfirmationWindow kind={kind} must cancel on Escape"
+        );
+    }
+
+    let login = NetworkLoginWindow::new().unwrap();
+    let cancelled = Rc::new(Cell::new(0));
+    let flag = cancelled.clone();
+    login.on_safe_cancel(move || flag.set(flag.get() + 1));
+    send_escape(login.window());
+    assert_eq!(cancelled.get(), 1);
+
+    let webdav = WebDavLocationWindow::new().unwrap();
+    let cancelled = Rc::new(Cell::new(0));
+    let flag = cancelled.clone();
+    webdav.on_safe_cancel(move || flag.set(flag.get() + 1));
+    send_escape(webdav.window());
+    assert_eq!(cancelled.get(), 1);
+
+    let rename = NetworkLocationRenameWindow::new().unwrap();
+    let cancelled = Rc::new(Cell::new(0));
+    let flag = cancelled.clone();
+    rename.on_safe_cancel(move || flag.set(flag.get() + 1));
+    send_escape(rename.window());
+    assert_eq!(cancelled.get(), 1);
+}

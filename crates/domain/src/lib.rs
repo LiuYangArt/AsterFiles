@@ -1943,6 +1943,34 @@ impl TabSession {
         }
     }
 
+    pub fn move_focus_only(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let current = self
+            .focused
+            .and_then(|id| self.entry_index(id))
+            .unwrap_or(0);
+        let next = current
+            .saturating_add_signed(delta)
+            .min(self.entries.len() - 1);
+        self.focused = Some(self.entries[next].id);
+    }
+
+    pub fn focus_boundary_only(&mut self, last: bool) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let id = if last {
+            self.entries.last()
+        } else {
+            self.entries.first()
+        }
+        .expect("non-empty")
+        .id;
+        self.focused = Some(id);
+    }
+
     pub fn set_sort(&mut self, field: SortField) {
         if self.sort_field == field {
             self.sort_direction = match self.sort_direction {

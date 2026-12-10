@@ -38,7 +38,19 @@ export component NetworkLoginWindow inherits Window {
     callback drag-window();
 
     changed dark-theme => { VisualStyle.dark-theme = root.dark-theme; }
+    public function focus-initial() { username-input.focus(); }
 
+    forward-focus: login-focus;
+    login-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !root.busy {
+                root.safe-cancel();
+                return accept;
+            }
+            return reject;
+        }
     VerticalLayout {
         StandaloneTitleBar { title: root.title-text; close-label: root.close-text; close-requested => { root.safe-cancel(); } drag-window => { root.drag-window(); } }
         Rectangle {
@@ -49,7 +61,7 @@ export component NetworkLoginWindow inherits Window {
                 Text { text: root.detail-text; color: VisualStyle.text-secondary; font-size: 13px; wrap: word-wrap; }
                 Text { text: root.target-text; color: VisualStyle.text-primary; font-size: 12px; overflow: elide; }
                 Text { text: root.user-label; color: VisualStyle.text-secondary; font-size: 12px; }
-                LineEdit { accessible-id: "network-login-username"; accessible-label: root.user-label; text <=> root.username; enabled: !root.busy; }
+                username-input := LineEdit { accessible-id: "network-login-username"; accessible-label: root.user-label; text <=> root.username; enabled: !root.busy; }
                 Text { text: root.password-label; color: VisualStyle.text-secondary; font-size: 12px; }
                 Rectangle {
                     height: 34px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface;
@@ -60,11 +72,12 @@ export component NetworkLoginWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
-                    StandaloneActionButton { width: 96px; accessible-id: "dialog-cancel"; label: root.cancel-text; enabled: !root.busy; clicked => { root.safe-cancel(); } }
-                    StandaloneActionButton { width: root.conflict ? 170px : 96px; accessible-id: "network-login-submit"; label: root.conflict ? root.reconnect-text : root.login-text; enabled: !root.busy && root.username != "" && root.password != ""; dangerous: root.conflict; clicked => { root.login(root.username, root.password, root.remember, root.conflict); } }
+                    StandaloneActionButton { width: 96px; focusable: true; accessible-id: "dialog-cancel"; label: root.cancel-text; enabled: !root.busy; clicked => { root.safe-cancel(); } }
+                    StandaloneActionButton { width: root.conflict ? 170px : 96px; focusable: true; accessible-id: "network-login-submit"; label: root.conflict ? root.reconnect-text : root.login-text; enabled: !root.busy && root.username != "" && root.password != ""; dangerous: root.conflict; clicked => { root.login(root.username, root.password, root.remember, root.conflict); } }
                 }
             }
         }
+    }
     }
 }
 
@@ -108,7 +121,19 @@ export component WebDavLocationWindow inherits Window {
     callback drag-window();
 
     changed dark-theme => { VisualStyle.dark-theme = root.dark-theme; }
+    public function focus-initial() { webdav-name-input.focus(); }
 
+    forward-focus: webdav-focus;
+    webdav-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.safe-cancel();
+                return accept;
+            }
+            return reject;
+        }
     VerticalLayout {
         StandaloneTitleBar { title: root.title-text; close-label: root.close-text; close-requested => { root.safe-cancel(); } drag-window => { root.drag-window(); } }
         Rectangle {
@@ -117,7 +142,7 @@ export component WebDavLocationWindow inherits Window {
             VerticalLayout {
                 padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 16px; spacing: 6px;
                 Text { text: root.name-label; color: VisualStyle.text-secondary; font-size: 12px; }
-                LineEdit { accessible-id: "webdav-name"; text <=> root.name; }
+                webdav-name-input := LineEdit { accessible-id: "webdav-name"; text <=> root.name; }
                 Text { text: root.host-label; color: VisualStyle.text-secondary; font-size: 12px; }
                 LineEdit { accessible-id: "webdav-host"; text <=> root.host; }
                 Text { text: root.port-label; color: VisualStyle.text-secondary; font-size: 12px; }
@@ -129,18 +154,19 @@ export component WebDavLocationWindow inherits Window {
                 Text { text: root.password-label; color: VisualStyle.text-secondary; font-size: 12px; }
                 Rectangle {
                     height: 34px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface;
-                    TextInput { accessible-id: "webdav-password"; x: 8px; width: parent.width - 16px; height: parent.height; text <=> root.password; single-line: true; input-type: InputType.password; }
+                    TextInput { accessible-id: "webdav-password"; x: 8px; width: parent.width - 16px; height: parent.height; text <=> root.password; single-line: true; input-type: InputType.password; accepted => { if (root.name != "" && root.host != "" && root.port != "" && root.root != "" && root.username != "" && (root.password != "" || root.location-id != "")) { root.save(); } } }
                 }
                 CheckBox { accessible-id: "webdav-https"; text: root.https-label; checked <=> root.https; }
                 if root.error-text != "": Text { text: root.error-text; color: VisualStyle.danger; font-size: 12px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
-                    StandaloneActionButton { width: 96px; accessible-id: "dialog-cancel"; label: root.cancel-text; clicked => { root.safe-cancel(); } }
-                    StandaloneActionButton { width: 96px; accessible-id: "webdav-save"; label: root.save-text; enabled: root.name != "" && root.host != "" && root.port != "" && root.root != "" && root.username != "" && (root.password != "" || root.location-id != ""); clicked => { root.save(); } }
+                    StandaloneActionButton { width: 96px; focusable: true; accessible-id: "dialog-cancel"; label: root.cancel-text; clicked => { root.safe-cancel(); } }
+                    StandaloneActionButton { width: 96px; focusable: true; accessible-id: "webdav-save"; label: root.save-text; enabled: root.name != "" && root.host != "" && root.port != "" && root.root != "" && root.username != "" && (root.password != "" || root.location-id != ""); clicked => { root.save(); } }
                 }
             }
         }
+    }
     }
 }
 
@@ -171,7 +197,19 @@ export component NetworkLocationRenameWindow inherits Window {
     callback drag-window();
 
     changed dark-theme => { VisualStyle.dark-theme = root.dark-theme; }
+    public function focus-initial() { rename-name-input.focus(); }
 
+    forward-focus: rename-focus;
+    rename-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.safe-cancel();
+                return accept;
+            }
+            return reject;
+        }
     VerticalLayout {
         StandaloneTitleBar { title: root.title-text; close-label: root.close-text; close-requested => { root.safe-cancel(); } drag-window => { root.drag-window(); } }
         Rectangle {
@@ -180,14 +218,15 @@ export component NetworkLocationRenameWindow inherits Window {
             VerticalLayout {
                 padding-left: 20px; padding-right: 20px; padding-top: 12px; padding-bottom: 20px; spacing: 10px;
                 Text { text: root.detail-text; color: VisualStyle.text-secondary; font-size: 13px; }
-                LineEdit { accessible-id: "network-location-rename-input"; accessible-label: root.title-text; text <=> root.name; accepted => { if (root.name != "") { root.save(root.name); } } }
+                rename-name-input := LineEdit { accessible-id: "network-location-rename-input"; accessible-label: root.title-text; text <=> root.name; accepted => { if (root.name != "") { root.save(root.name); } } }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
-                    StandaloneActionButton { width: 96px; accessible-id: "dialog-cancel"; label: root.cancel-text; clicked => { root.safe-cancel(); } }
-                    StandaloneActionButton { width: 96px; accessible-id: "network-location-rename-save"; label: root.save-text; enabled: root.name != ""; clicked => { root.save(root.name); } }
+                    StandaloneActionButton { width: 96px; focusable: true; accessible-id: "dialog-cancel"; label: root.cancel-text; clicked => { root.safe-cancel(); } }
+                    StandaloneActionButton { width: 96px; focusable: true; accessible-id: "network-location-rename-save"; label: root.save-text; enabled: root.name != ""; clicked => { root.save(root.name); } }
                 }
             }
         }
+    }
     }
 }

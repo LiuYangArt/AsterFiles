@@ -8,7 +8,13 @@ export component StandaloneActionButton inherits Rectangle {
     in property <bool> center-content: true;
     // 仅冲突弹窗开启 Tab 聚焦；删除、退出弹窗保持原有纯鼠标按钮行为。
     in property <bool> focusable: false;
+    in property <int> focus-trigger: 0;
     callback clicked();
+    changed focus-trigger => {
+        if root.focusable && root.enabled {
+            focus-scope.focus();
+        }
+    }
     width: 96px;
     height: 34px;
     horizontal-stretch: 0;

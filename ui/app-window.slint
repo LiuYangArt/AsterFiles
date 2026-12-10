@@ -271,7 +271,9 @@ export component AppWindow inherits Window {
 
     callback select-all();
     callback move-focus(int, bool);
+    callback move-focus-only(int);
     callback focus-boundary(bool, bool);
+    callback focus-boundary-only(bool);
     callback toggle-focused();
     callback change-sort(int);
     callback change-view-mode(int);
@@ -308,10 +310,13 @@ export component AppWindow inherits Window {
     callback close-tab <=> tab-bar.close-tab;
     callback restore-tab();
     callback activate-tab <=> tab-bar.activate-tab;
+    callback switch-tab-relative(int);
+    callback switch-tab-slot(int);
     callback begin-tab-drag <=> tab-bar.begin-tab-drag;
     callback update-tab-drag <=> tab-bar.update-tab-drag;
     callback cancel-tab-drag();
     callback open-settings();
+    callback toggle-hidden-files();
     callback change-theme(int);
     callback change-language(int);
     callback change-file-visibility(bool, bool);
@@ -341,6 +346,9 @@ export component AppWindow inherits Window {
     callback show-background-menu(float, float);
     callback dismiss-context-menu <=> tab-bar.dismiss-context-menu;
     callback copy-selection(bool);
+    callback copy-selected-paths();
+    callback create-default-folder();
+    callback open-selected-properties();
     callback request-undo();
     callback paste-files();
     callback begin-rename();

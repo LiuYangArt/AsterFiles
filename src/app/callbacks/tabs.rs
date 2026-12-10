@@ -87,9 +87,9 @@ pub(super) fn wire_tabs(
     });
 
     let weak = ui.as_weak();
+    let state_for_restore = state.clone();
     let sender_for_restore = sender.clone();
     let network_sender_for_restore = network_sender.clone();
-    let state_for_restore = state.clone();
     ui.on_restore_tab(move || {
         let restored = state_for_restore
             .lock()
@@ -107,6 +107,30 @@ pub(super) fn wire_tabs(
         }
         if let Some(ui) = weak.upgrade() {
             refresh_ui(&ui, &state_for_restore);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let state_for_relative = state.clone();
+    ui.on_switch_tab_relative(move |delta| {
+        let target = state_for_relative.lock().ok().and_then(|app| {
+            let window = app.window(state_for_relative.window_id)?;
+            relative_tab_target(&window.tab_order, window.active_tab, delta)
+        });
+        if let (Some(ui), Some(target)) = (weak.upgrade(), target) {
+            ui.invoke_activate_tab(target.0 as i32);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let state_for_slot = state.clone();
+    ui.on_switch_tab_slot(move |slot| {
+        let target = state_for_slot.lock().ok().and_then(|app| {
+            let window = app.window(state_for_slot.window_id)?;
+            slot_tab_target(&window.tab_order, window.active_tab, slot)
+        });
+        if let (Some(ui), Some(target)) = (weak.upgrade(), target) {
+            ui.invoke_activate_tab(target.0 as i32);
         }
     });
 

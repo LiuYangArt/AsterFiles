@@ -395,6 +395,15 @@ impl Texts {
         }
     }
 
+    pub fn copied_paths(self, count: usize) -> String {
+        match (self.language, count) {
+            (Language::Chinese, 1) => "已复制路径".to_owned(),
+            (Language::Chinese, n) => format!("已复制 {n} 个路径"),
+            (Language::English, 1) => "Copied path".to_owned(),
+            (Language::English, n) => format!("Copied {n} paths"),
+        }
+    }
+
     pub fn conflict_snapshot_meta(
         self,
         is_directory: bool,
