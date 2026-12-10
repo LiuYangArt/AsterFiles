@@ -108,6 +108,8 @@ mod system_accent;
 mod tab_scroll_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod ui_polish_tests;
 mod ui_refresh;
 mod webdav_ui;
 mod window_sessions;
@@ -12631,9 +12633,32 @@ fn wire_debug_showcase(
             }
             1 => {
                 if let Some(window) = conflict_weak.upgrade() {
+                    let language = state
+                        .lock()
+                        .map(|app| app.language)
+                        .unwrap_or(Language::Chinese);
+                    let now = std::time::SystemTime::now();
+                    let demo_source = crate::domain::file_operations::FileSnapshot {
+                        path: PathBuf::from(r"C:\示例\一段很长的源文件名.txt"),
+                        is_directory: false,
+                        size_bytes: Some(2_516_582),
+                        modified: now.checked_sub(Duration::from_secs(300)),
+                    };
+                    let demo_destination = crate::domain::file_operations::FileSnapshot {
+                        path: PathBuf::from(r"D:\目标\一段很长的目标文件名.txt"),
+                        is_directory: false,
+                        size_bytes: Some(1_887_436),
+                        modified: now.checked_sub(Duration::from_secs(172_800)),
+                    };
                     window.set_operation_id("debug-showcase".into());
                     window.set_source_text(r"C:\示例\一段很长的源文件名.txt".into());
                     window.set_destination_text(r"D:\目标\一段很长的目标文件名.txt".into());
+                    apply_conflict_snapshot_metadata(
+                        &window,
+                        Texts::new(language),
+                        &demo_source,
+                        &demo_destination,
+                    );
                     window.set_apply_all(false);
                     show_confirmation_window(&ui, operation_weak.upgrade().as_ref(), &window);
                     window.set_demo_mode(true);
@@ -13280,6 +13305,7 @@ fn wire_operation_window(
                 conflict_ui.set_operation_id(job_id.to_string().into());
                 conflict_ui.set_source_text(source.into());
                 conflict_ui.set_destination_text(destination.into());
+                clear_conflict_snapshot_metadata(&conflict_ui);
                 conflict_ui.set_apply_all(false);
                 show_confirmation_window(&ui, Some(&operation_ui), &conflict_ui);
             }
@@ -14964,17 +14990,29 @@ fn start_file_operation_event_pump(
                     } => {
                         let source = display_path(&conflict.source.path);
                         let destination = display_path(&conflict.destination.path);
-                        if let Ok(mut app) = state.lock() {
+                        let source_snapshot = conflict.source.clone();
+                        let destination_snapshot = conflict.destination.clone();
+                        let language = if let Ok(mut app) = state.lock() {
+                            let language = app.language;
                             if let Some(task) = app.operations.task_mut(id) {
                                 let _ = task.set_conflict(conflict);
                             }
                             app.conflict_responses.insert(id, response);
-                        }
+                            language
+                        } else {
+                            Language::Chinese
+                        };
                         if let (Some(ui), Some(conflict_ui)) =
                             (weak.upgrade(), conflict_weak.upgrade())
                         {
                             conflict_ui.set_source_text(source.into());
                             conflict_ui.set_destination_text(destination.into());
+                            apply_conflict_snapshot_metadata(
+                                &conflict_ui,
+                                Texts::new(language),
+                                &source_snapshot,
+                                &destination_snapshot,
+                            );
                             conflict_ui.set_operation_id(id.0.to_string().into());
                             conflict_ui.set_apply_all(false);
                             show_confirmation_window(
@@ -20456,6 +20494,40 @@ fn shell_icon_image(icon: &platform::windows::shell_icons::ShellIconRgba) -> Ima
     file_images::image(icon)
 }
 
+fn apply_conflict_snapshot_metadata(
+    conflict_ui: &ConfirmationWindow,
+    texts: Texts,
+    source: &crate::domain::file_operations::FileSnapshot,
+    destination: &crate::domain::file_operations::FileSnapshot,
+) {
+    let source_meta =
+        texts.conflict_snapshot_meta(source.is_directory, source.size_bytes, source.modified);
+    let destination_meta = texts.conflict_snapshot_meta(
+        destination.is_directory,
+        destination.size_bytes,
+        destination.modified,
+    );
+    let (source_badge, destination_badge) = texts.conflict_comparison_badges(
+        source.is_directory,
+        source.size_bytes,
+        source.modified,
+        destination.is_directory,
+        destination.size_bytes,
+        destination.modified,
+    );
+    conflict_ui.set_source_meta_text(source_meta.into());
+    conflict_ui.set_destination_meta_text(destination_meta.into());
+    conflict_ui.set_source_badge_text(source_badge.into());
+    conflict_ui.set_destination_badge_text(destination_badge.into());
+}
+
+fn clear_conflict_snapshot_metadata(conflict_ui: &ConfirmationWindow) {
+    conflict_ui.set_source_meta_text("".into());
+    conflict_ui.set_destination_meta_text("".into());
+    conflict_ui.set_source_badge_text("".into());
+    conflict_ui.set_destination_badge_text("".into());
+}
+
 fn status_text(tab: &TabSession, texts: Texts) -> String {
     if tab.load_state == LoadState::Failed
         && matches!(tab.visible_location(), Some(NavigationLocation::WebDav(_)))
@@ -20511,10 +20583,34 @@ fn status_text(tab: &TabSession, texts: Texts) -> String {
         };
     }
     if !tab.selected.is_empty() {
-        return match texts.language {
-            Language::Chinese => format!("已选择 {} 项", tab.selected.len()),
-            Language::English => format!("{} selected", tab.selected.len()),
+        const MAX_SELECTION_SIZE_SCAN: usize = 2000;
+        let total_bytes = if tab.selected.len() <= MAX_SELECTION_SIZE_SCAN {
+            let mut sum = 0_u64;
+            let mut all_known = true;
+            for id in tab.selected.iter() {
+                let Some(entry) = tab.visible_entry(*id) else {
+                    all_known = false;
+                    break;
+                };
+                let bytes = match entry.kind {
+                    crate::domain::EntryKind::Directory => match entry.folder_size {
+                        FolderSizeState::Value(value) => Some(value),
+                        _ => None,
+                    },
+                    _ => entry.size_bytes,
+                };
+                if let Some(value) = bytes {
+                    sum = sum.saturating_add(value);
+                } else {
+                    all_known = false;
+                    break;
+                }
+            }
+            all_known.then_some(sum)
+        } else {
+            None
         };
+        return texts.selected_summary(tab.selected.len(), total_bytes);
     }
     match tab.displayed_load_state() {
         LoadState::Complete => texts.items(

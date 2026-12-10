@@ -123,6 +123,10 @@ export component FileView inherits Rectangle {
     in property <bool> request-access-is-network;
     callback show-sidebar-menu(int, string, float, float);
     in property <bool> show-start-everything;
+    in property <bool> show-error-retry: false;
+    in property <bool> show-error-back: false;
+    callback retry-error-page();
+    callback back-from-error-page();
     in property <bool> sort-descending;
     in property <int> sort-field;
     callback start-everything();
@@ -137,6 +141,9 @@ export component FileView inherits Rectangle {
 
     public pure function is-grid-view-mode(mode: int) -> bool {
         return mode == 2 || mode == 3 || mode == 4 || mode == 5 || mode == 6;
+    }
+    public pure function is-icon-view-mode(mode: int) -> bool {
+        return mode == 2 || mode == 3 || mode == 4 || mode == 5;
     }
     pure function search-scroll-maximum(visible-height: length) -> length {
         let rows = root.is-grid-view-mode(root.view-mode)
@@ -344,6 +351,7 @@ export component FileView inherits Rectangle {
                     begin-internal-right-drag(p0, p1, p2) => { root.begin-internal-right-drag(p0, p1, p2); }
                     cancel-internal-drag() => { root.cancel-internal-drag(); }
                     content-origin-y: content-area.absolute-position.y;
+                    drop-hover-entry-id: root.drop-hover-entry-id;
                     file-list-left <=> root.file-list-left;
                     file-list-top <=> root.file-list-top;
                     file-viewport-height <=> root.file-viewport-height;
@@ -421,6 +429,8 @@ export component FileView inherits Rectangle {
                             if root.show-everything-help: StandaloneActionButton { width: 180px; label: UiTexts.values.text-download-everything; clicked => { root.download-everything(); } }
                             if root.show-start-everything: StandaloneActionButton { width: 180px; label: UiTexts.values.text-start-everything; clicked => { root.start-everything(); } }
                             if root.show-everything-help: StandaloneActionButton { width: 180px; label: UiTexts.values.text-everything-settings; clicked => { root.settings-section = 2; root.open-settings(); } }
+                            if root.show-error-retry: StandaloneActionButton { width: 120px; accessible-id: "error-page-retry"; label: UiTexts.values.text-retry; clicked => { root.retry-error-page(); } }
+                            if root.show-error-back: StandaloneActionButton { width: 120px; accessible-id: "error-page-back"; label: UiTexts.values.text-back; clicked => { root.back-from-error-page(); } }
                         }
                     }
                 }
@@ -431,15 +441,58 @@ export component FileView inherits Rectangle {
 
         if !root.active-is-home: status-bar := Rectangle {
             height: 30px; background: VisualStyle.surface-subtle;
-            Text { x: 14px; text: root.operation-error != "" ? root.operation-error : root.status-text; color: root.operation-error != "" ? VisualStyle.danger : VisualStyle.text-tertiary; font-size: 11px; vertical-alignment: center; }
             Rectangle {
-                x: parent.width - 220px; width: 84px; height: 26px; y: 2px;
+                x: 14px;
+                width: max(0px, parent.width - (root.operations.length > 0 ? 238px : 114px));
+                height: parent.height;
+                private property <string> active-status: root.operation-error != "" ? root.operation-error : root.status-text;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: parent.active-status;
+                    color: root.operation-error != "" ? VisualStyle.danger : VisualStyle.text-tertiary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if self.active-status != "": Tooltip { text: @markdown("\{parent.active-status}"); }
+            }
+            Rectangle {
+                x: root.operations.length > 0 ? parent.width - 220px : parent.width - 98px;
+                width: 84px; height: 26px; y: 2px;
                 HorizontalLayout {
                     spacing: 2px;
                     for mode in [0, 1, 2]: Rectangle {
-                        width: 26px; border-radius: 4px; background: root.view-mode == mode ? VisualStyle.selection : mode-touch.has-hover ? VisualStyle.accent-hover : transparent;
-                        Text { text: mode == 0 ? "≡" : mode == 1 ? "☷" : "▦"; color: VisualStyle.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                        private property <bool> is-current: mode == 2 ? root.is-icon-view-mode(root.view-mode) : root.view-mode == mode;
+                        private property <string> mode-label: mode == 0 ? UiTexts.values.text-view-details : mode == 1 ? UiTexts.values.text-view-list : UiTexts.values.text-view-icons;
+                        width: 26px; border-radius: 4px;
+                        background: self.is-current ? VisualStyle.selection : mode-touch.has-hover ? VisualStyle.accent-hover : transparent;
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: mode == 0
+                                ? "M 2 4 H 5 M 7 4 H 14 M 2 8 H 5 M 7 8 H 14 M 2 12 H 5 M 7 12 H 14"
+                                : mode == 1
+                                ? "M 2 4 H 14 M 2 8 H 14 M 2 12 H 14"
+                                : "M 2 2 H 7 V 7 H 2 Z M 9 2 H 14 V 7 H 9 Z M 2 9 H 7 V 14 H 2 Z M 9 9 H 14 V 14 H 9 Z";
+                            stroke: VisualStyle.text-primary;
+                            stroke-width: 1.4px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            fill: transparent;
+                        }
                         mode-touch := TouchArea { clicked => { root.change-view-mode(mode); } mouse-cursor: pointer; }
+                        Tooltip { text: @markdown("\{parent.mode-label}"); }
+                        accessible-role: button;
+                        accessible-id: "status-view-mode-" + mode;
+                        accessible-label: self.mode-label;
+                        accessible-checkable: true;
+                        accessible-checked: self.is-current;
+                        accessible-action-default => { root.change-view-mode(mode); }
                     }
                 }
             }

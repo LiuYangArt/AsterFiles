@@ -26,6 +26,10 @@ export component ConfirmationWindow inherits Window {
     in property <string> detail-text: "";
     in property <string> source-text: "";
     in property <string> destination-text: "";
+    in property <string> source-meta-text: "";
+    in property <string> destination-meta-text: "";
+    in property <string> source-badge-text: "";
+    in property <string> destination-badge-text: "";
     in property <string> source-label: "来源：";
     in property <string> destination-label: "目标：";
     in property <string> cancel-text: "取消";
@@ -76,11 +80,47 @@ export component ConfirmationWindow inherits Window {
                     // 完整路径直接换行显示：同名冲突的两行文件名相同，只能靠目录区分，不能省略。
                     Row {
                         Text { text: root.source-label; color: VisualStyle.text-secondary; font-size: 12px; vertical-alignment: top; }
-                        Text { accessible-id: "confirmation-source"; horizontal-stretch: 1; text: root.source-text; color: VisualStyle.text-primary; font-size: 12px; wrap: char-wrap; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { accessible-id: "confirmation-source"; text: root.source-text; color: VisualStyle.text-primary; font-size: 12px; wrap: char-wrap; }
+                            if root.source-meta-text != "" || root.source-badge-text != "": HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                if root.source-meta-text != "": Text { accessible-id: "confirmation-source-meta"; text: root.source-meta-text; color: VisualStyle.text-secondary; font-size: 11px; vertical-alignment: center; }
+                                if root.source-badge-text != "": Rectangle {
+                                    height: 18px;
+                                    border-radius: 3px;
+                                    background: VisualStyle.selection;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px;
+                                        Text { text: root.source-badge-text; color: VisualStyle.accent; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
                     }
                     Row {
                         Text { text: root.destination-label; color: VisualStyle.text-secondary; font-size: 12px; vertical-alignment: top; }
-                        Text { accessible-id: "confirmation-destination"; horizontal-stretch: 1; text: root.destination-text; color: VisualStyle.text-primary; font-size: 12px; wrap: char-wrap; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { accessible-id: "confirmation-destination"; text: root.destination-text; color: VisualStyle.text-primary; font-size: 12px; wrap: char-wrap; }
+                            if root.destination-meta-text != "" || root.destination-badge-text != "": HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                if root.destination-meta-text != "": Text { accessible-id: "confirmation-destination-meta"; text: root.destination-meta-text; color: VisualStyle.text-secondary; font-size: 11px; vertical-alignment: center; }
+                                if root.destination-badge-text != "": Rectangle {
+                                    height: 18px;
+                                    border-radius: 3px;
+                                    background: VisualStyle.selection;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px;
+                                        Text { text: root.destination-badge-text; color: VisualStyle.accent; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -533,31 +533,37 @@ fn project_navigation(
                 .and_then(NavigationLocation::directory_path)
                 .is_some_and(crate::network::is_unc_path),
     );
-    ui.set_show_everything_help(
-        tab.page_source == PageSource::Search
-            && matches!(
-                tab.search_state,
-                SearchState::NotConfigured
-                    | SearchState::Disconnected
-                    | SearchState::NotIndexed
-                    | SearchState::UnsupportedVersion
-                    | SearchState::UnsupportedArchitecture
-                    | SearchState::Failed
-            ),
-    );
+    let show_everything_help = tab.page_source == PageSource::Search
+        && matches!(
+            tab.search_state,
+            SearchState::NotConfigured
+                | SearchState::Disconnected
+                | SearchState::NotIndexed
+                | SearchState::UnsupportedVersion
+                | SearchState::UnsupportedArchitecture
+                | SearchState::Failed
+        );
+    ui.set_show_everything_help(show_everything_help);
     ui.set_show_start_everything(
         tab.page_source == PageSource::Search && tab.search_state == SearchState::Disconnected,
     );
-    ui.set_can_navigate_back(
-        !active_is_settings && (tab.has_failed_location() || !tab.back_history().is_empty()),
-    );
+    let can_navigate_back =
+        !active_is_settings && (tab.has_failed_location() || !tab.back_history().is_empty());
+    let can_refresh =
+        !active_is_settings && !matches!(tab.load_state, LoadState::Loading | LoadState::Partial);
+    ui.set_can_navigate_back(can_navigate_back);
     ui.set_can_navigate_forward(!active_is_settings && !tab.forward_history().is_empty());
     ui.set_can_navigate_up(
         !active_is_settings && tab.visible_path().and_then(Path::parent).is_some(),
     );
-    ui.set_can_refresh(
-        !active_is_settings && !matches!(tab.load_state, LoadState::Loading | LoadState::Partial),
-    );
+    ui.set_can_refresh(can_refresh);
+    let generic_error_page = page_state >= 5
+        && page_state != 7
+        && !show_everything_help
+        && tab.page_source != PageSource::Search;
+    ui.set_show_error_retry(generic_error_page && can_refresh);
+    ui.set_show_error_back(generic_error_page && can_navigate_back);
+    ui.set_active_sidebar_id(active_sidebar_id(app, tab, window_id).into());
     if tab.retains_directory_view() {
         let maximum = projected_scroll_maximum(ui, view_mode, ui.get_file_viewport_height());
         ui.set_file_viewport_y(ui.get_file_viewport_y().clamp(-maximum, 0.0));
@@ -769,6 +775,85 @@ fn project_sidebar(ui: &AppWindow, app: &AppState, window_id: WindowId) {
             .unwrap_or_default()
             .into(),
     );
+    if let Some(window) = app.window(window_id)
+        && let Some(tab) = window.tabs.get(&window.active_tab)
+    {
+        ui.set_active_sidebar_id(active_sidebar_id(app, tab, window_id).into());
+    }
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    let raw = path.as_os_str().to_string_lossy();
+    let trimmed = if raw.len() > 3 || raw.starts_with(r"\\") {
+        raw.trim_end_matches(['\\', '/'])
+    } else {
+        raw.as_ref()
+    };
+    trimmed.replace('/', "\\").to_ascii_lowercase()
+}
+
+pub(super) fn active_sidebar_id(app: &AppState, tab: &TabSession, window_id: WindowId) -> String {
+    if tab.kind == TabKind::Settings {
+        return String::new();
+    }
+    match tab.visible_location() {
+        Some(NavigationLocation::Home) => "home".to_owned(),
+        Some(NavigationLocation::Library(library)) => {
+            library_stable_id(library.identity.as_os_str())
+        }
+        Some(NavigationLocation::WebDav(location)) => sorted_network_locations(app)
+            .into_iter()
+            .find(|item| matches!(&item.target, NetworkTarget::WebDav(cfg) if cfg.connection_id == location.connection_id))
+            .map(|item| format!("network-location:{}", item.id))
+            .unwrap_or_default(),
+        Some(NavigationLocation::Directory(path)) => {
+            let current = normalized_path_key(path);
+            if let Some((index, _)) = app.sidebar.iter().enumerate().find(|(_, location)| {
+                location.kind != KnownLocationKind::Drive
+                    && normalized_path_key(&location.path) == current
+            }) {
+                return format!("location:{index}");
+            }
+            let network_locations = sorted_network_locations(app);
+            if let Some(item) = network_locations.iter().find(|item| match &item.target {
+                NetworkTarget::WindowsPath(target) | NetworkTarget::ShellItemId(target) => {
+                    normalized_path_key(target) == current
+                }
+                NetworkTarget::WebDav(_) => false,
+            }) {
+                return format!("network-location:{}", item.id);
+            }
+            if let Some(discovery) = app.network_discovery.get(&window_id) {
+                let mut network_row_index = app.sidebar.len() + network_locations.len();
+                for device in discovery.devices() {
+                    let Some(target) = crate::network::device_root_target(device) else {
+                        continue;
+                    };
+                    let index = network_row_index;
+                    network_row_index += 1;
+                    let root = normalized_path_key(&target);
+                    if current == root || current.starts_with(&format!("{root}\\")) {
+                        return format!("network-device:{index}");
+                    }
+                }
+            }
+            if let Some(root) = drive_root_for_path(path) {
+                let root_key = normalized_path_key(&root);
+                if let Some((index, _)) = app.sidebar.iter().enumerate().find(|(_, location)| {
+                    location.kind == KnownLocationKind::Drive
+                        && location
+                            .drive_root
+                            .as_deref()
+                            .or(Some(location.path.as_path()))
+                            .is_some_and(|drive| normalized_path_key(drive) == root_key)
+                }) {
+                    return format!("location:{index}");
+                }
+            }
+            String::new()
+        }
+        None => String::new(),
+    }
 }
 
 fn project_status(ui: &AppWindow, app: &AppState, tab: &TabSession) {

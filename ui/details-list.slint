@@ -103,7 +103,8 @@ export component DetailsList inherits ListView {
             width: root.view-mode == 0 ? max(0px, root.details-hit-visible-right - self.x) : max(0px, parent.width - 32px);
             height: parent.height - 4px;
             border-radius: 5px;
-            border-width: 0px;
+            border-width: entry.focused ? 1px : 0px;
+            border-color: entry.focused ? VisualStyle.accent : transparent;
             clip: true;
             background: entry.id == root.drop-hover-entry-id ? VisualStyle.selection-emphasis : (entry.selected ? VisualStyle.selection : (mouse.has-hover ? VisualStyle.accent-hover : transparent));
             Rectangle {

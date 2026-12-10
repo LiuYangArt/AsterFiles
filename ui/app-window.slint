@@ -52,6 +52,9 @@ export component AppWindow inherits Window {
     in property <bool> request-access-is-network: false;
     in property <bool> show-everything-help: false;
     in property <bool> show-start-everything: false;
+    in property <bool> show-error-retry: false;
+    in property <bool> show-error-back: false;
+    in property <string> active-sidebar-id: "";
     in property <[FileRow]> files;
     in property <[GridRow]> grid-rows;
     in property <bool> grouped-grid-enabled: false;
@@ -513,6 +516,7 @@ export component AppWindow inherits Window {
             if !root.active-is-settings: HorizontalLayout {
                 spacing: 0px;
                 if !root.minimal: sidebar := Sidebar {
+                    active-sidebar-id: root.active-sidebar-id;
                     compact: root.compact;
                     context-menu-anchor-x <=> root.context-menu-anchor-x;
                     context-menu-anchor-y <=> root.context-menu-anchor-y;
@@ -665,6 +669,10 @@ export component AppWindow inherits Window {
                     request-access-is-network: root.request-access-is-network;
                     show-sidebar-menu(p0, p1, p2, p3) => { root.show-sidebar-menu(p0, p1, p2, p3); }
                     show-start-everything: root.show-start-everything;
+                    show-error-retry: root.show-error-retry;
+                    show-error-back: root.show-error-back;
+                    retry-error-page() => { root.refresh(); }
+                    back-from-error-page() => { root.navigate-back(); }
                     sort-descending: root.sort-descending;
                     sort-field: root.sort-field;
                     start-everything() => { root.start-everything(); }

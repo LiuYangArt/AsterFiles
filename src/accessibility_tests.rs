@@ -456,3 +456,86 @@ fn issue_132_conflict_shows_full_paths_without_interaction() {
     assert_eq!(source.accessible_label().as_deref(), Some(long));
     assert_ne!(source.accessible_expandable(), Some(true));
 }
+
+#[test]
+fn issue_201_conflict_metadata_and_error_page_actions_are_accessible() {
+    use crate::app::{AppWindow, ConfirmationWindow, SidebarRow, UiTexts};
+    use crate::i18n::{Language, Texts};
+    use slint::{ModelRc, VecModel};
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let conflict = ConfirmationWindow::new().unwrap();
+    conflict.set_kind(1);
+    conflict.set_source_text(r"C:\src\file.txt".into());
+    conflict.set_destination_text(r"D:\dst\file.txt".into());
+    conflict.set_source_meta_text("2.4 MB · 5 分钟前".into());
+    conflict.set_destination_meta_text("1.8 MB · 2 天前".into());
+    conflict.set_source_badge_text("较新 · 较大".into());
+    assert_eq!(
+        by_id(&conflict, "confirmation-source-meta")
+            .accessible_label()
+            .as_deref(),
+        Some("2.4 MB · 5 分钟前")
+    );
+    assert_eq!(
+        by_id(&conflict, "confirmation-destination-meta")
+            .accessible_label()
+            .as_deref(),
+        Some("1.8 MB · 2 天前")
+    );
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_page_state(6);
+    ui.set_show_error_retry(true);
+    ui.set_show_error_back(true);
+    assert_eq!(
+        by_id(&ui, "error-page-retry").accessible_label().as_deref(),
+        Some("Retry")
+    );
+    assert_eq!(
+        by_id(&ui, "error-page-back").accessible_label().as_deref(),
+        Some("Back")
+    );
+
+    ui.set_view_mode(4);
+    assert_eq!(
+        by_id(&ui, "status-view-mode-2").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(
+        by_id(&ui, "status-view-mode-0").accessible_checked(),
+        Some(false)
+    );
+
+    ui.set_sidebar_items(ModelRc::new(VecModel::from(vec![
+        SidebarRow {
+            index: -1,
+            stable_id: "".into(),
+            label: "Home".into(),
+            group_kind: 0,
+            ..Default::default()
+        },
+        SidebarRow {
+            index: 0,
+            stable_id: "location:0".into(),
+            label: "Local Disk (C:)".into(),
+            group_kind: 1,
+            is_drive: true,
+            ..Default::default()
+        },
+    ])));
+    ui.set_active_sidebar_id("location:0".into());
+    assert_eq!(
+        by_id(&ui, "sidebar/1/location:0").accessible_item_selected(),
+        Some(true)
+    );
+    assert_eq!(
+        by_id(&ui, "sidebar/0/").accessible_item_selected(),
+        Some(false)
+    );
+}

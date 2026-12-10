@@ -48,6 +48,11 @@ ui_texts! {
     text_forward: ("前进", "Forward"),
     text_up: ("向上", "Up"),
     text_refresh: ("刷新", "Refresh"),
+    text_retry: ("重试", "Retry"),
+    text_view_details: ("详细信息", "Details"),
+    text_view_list: ("列表", "List"),
+    text_view_icons: ("图标视图", "Icon view"),
+    text_more_navigation: ("更多导航操作", "More navigation actions"),
     text_home: ("主页", "Home"),
     text_quick_access: ("快速访问", "Quick access"),
     text_drives: ("磁盘", "Drives"),
@@ -377,6 +382,71 @@ impl Texts {
         }
     }
 
+    pub fn selected_summary(self, count: usize, total_bytes: Option<u64>) -> String {
+        match (self.language, total_bytes) {
+            (Language::Chinese, Some(bytes)) => {
+                format!("已选择 {count} 项 · {}", self.size(Some(bytes)))
+            }
+            (Language::Chinese, None) => format!("已选择 {count} 项"),
+            (Language::English, Some(bytes)) => {
+                format!("{count} selected · {}", self.size(Some(bytes)))
+            }
+            (Language::English, None) => format!("{count} selected"),
+        }
+    }
+
+    pub fn conflict_snapshot_meta(
+        self,
+        is_directory: bool,
+        size_bytes: Option<u64>,
+        modified: Option<SystemTime>,
+    ) -> String {
+        let mut parts = Vec::new();
+        if is_directory {
+            parts.push(self.kind(EntryKind::Directory).to_owned());
+        } else if let Some(bytes) = size_bytes {
+            parts.push(self.size(Some(bytes)));
+        }
+        if let Some(time) = modified {
+            let formatted = self.modified(Some(time));
+            if formatted != "—" {
+                parts.push(formatted);
+            }
+        }
+        parts.join(" · ")
+    }
+
+    pub fn conflict_comparison_badges(
+        self,
+        source_is_dir: bool,
+        source_size: Option<u64>,
+        source_modified: Option<SystemTime>,
+        dest_is_dir: bool,
+        dest_size: Option<u64>,
+        dest_modified: Option<SystemTime>,
+    ) -> (String, String) {
+        if source_is_dir || dest_is_dir {
+            return (String::new(), String::new());
+        }
+        let mut source_tags = Vec::new();
+        let mut dest_tags = Vec::new();
+        if let (Some(src), Some(dst)) = (source_modified, dest_modified) {
+            match src.cmp(&dst) {
+                std::cmp::Ordering::Greater => source_tags.push(self.choose("较新", "Newer")),
+                std::cmp::Ordering::Less => dest_tags.push(self.choose("较新", "Newer")),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        if let (Some(src), Some(dst)) = (source_size, dest_size) {
+            match src.cmp(&dst) {
+                std::cmp::Ordering::Greater => source_tags.push(self.choose("较大", "Larger")),
+                std::cmp::Ordering::Less => dest_tags.push(self.choose("较大", "Larger")),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        (source_tags.join(" · "), dest_tags.join(" · "))
+    }
+
     pub fn kind(self, kind: EntryKind) -> &'static str {
         match kind {
             EntryKind::Directory => self.choose("文件夹", "Folder"),
@@ -680,5 +750,37 @@ mod tests {
                 assert!(!texts.state(state).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn issue_201_selection_summary_and_conflict_metadata_format_in_both_languages() {
+        let now = SystemTime::now();
+        let newer = now.checked_sub(std::time::Duration::from_secs(120));
+        let older = now.checked_sub(std::time::Duration::from_secs(7_200));
+
+        let zh = Texts::new(Language::Chinese);
+        assert_eq!(zh.selected_summary(3, Some(2048)), "已选择 3 项 · 2.0 KB");
+        assert_eq!(zh.selected_summary(3, None), "已选择 3 项");
+        assert!(
+            zh.conflict_snapshot_meta(false, Some(2048), newer)
+                .contains("2.0 KB")
+        );
+        assert_eq!(zh.conflict_snapshot_meta(true, None, None), "文件夹");
+        assert_eq!(
+            zh.conflict_comparison_badges(false, Some(4096), newer, false, Some(1024), older),
+            ("较新 · 较大".to_owned(), String::new())
+        );
+        assert_eq!(
+            zh.conflict_comparison_badges(true, None, newer, false, Some(1024), older),
+            (String::new(), String::new())
+        );
+
+        let en = Texts::new(Language::English);
+        assert_eq!(en.selected_summary(2, Some(1024)), "2 selected · 1.0 KB");
+        assert_eq!(en.selected_summary(2, None), "2 selected");
+        assert_eq!(
+            en.conflict_comparison_badges(false, Some(512), older, false, Some(2048), newer),
+            (String::new(), "Newer · Larger".to_owned())
+        );
     }
 }

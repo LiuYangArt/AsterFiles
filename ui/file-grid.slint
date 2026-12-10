@@ -11,6 +11,7 @@ export component FileGrid inherits Rectangle {
     callback begin-internal-right-drag(int, float, float);
     callback cancel-internal-drag();
     in property <length> content-origin-y;
+    in property <int> drop-hover-entry-id: -1;
     in-out property <length> file-list-left;
     in-out property <length> file-list-top;
     in-out property <length> file-viewport-height;
@@ -91,7 +92,10 @@ export component FileGrid inherits Rectangle {
                 }
                 width: root.layout-card-width; height: root.layout-row-height - 8px;
                 border-radius: 7px;
-                background: entry.selected ? VisualStyle.selection : card-touch.has-hover ? VisualStyle.accent-hover : transparent;
+                border-width: entry.focused ? 1px : 0px;
+                border-color: entry.focused ? VisualStyle.accent : transparent;
+                opacity: !entry.loaded ? 0 : (entry.cut ? 0.52 : 1);
+                background: entry.id == root.drop-hover-entry-id ? VisualStyle.selection-emphasis : (entry.selected ? VisualStyle.selection : card-touch.has-hover ? VisualStyle.accent-hover : transparent);
                 Image {
                     x: root.view-mode == 3 ? 4px : root.view-mode == 6 ? 8px + (root.layout-icon-size - self.width) / 2 : (parent.width - self.width) / 2;
                     y: root.view-mode == 3 ? 4px : 8px;
@@ -166,6 +170,7 @@ export component FileGrid inherits Rectangle {
                         && self.mouse-y >= file-name.y + (root.view-mode == 3 || root.view-mode == 6 ? max(0px, (file-name.height - file-name.preferred-height) / 2) : 0px)
                         && self.mouse-y < file-name.y + (root.view-mode == 3 || root.view-mode == 6 ? max(0px, (file-name.height - file-name.preferred-height) / 2) : 0px) + min(file-name.height, file-name.preferred-height)); }
                 }
+                if entry.loaded && !entry.group-header: Tooltip { text: @markdown("\{entry.name}"); }
             }
         }
     }
@@ -196,7 +201,10 @@ export component FileGrid inherits Rectangle {
                 }
                 width: root.layout-card-width; height: root.layout-row-height - 8px;
                 border-radius: 7px;
-                background: entry.selected ? VisualStyle.selection : grouped-card-touch.has-hover ? VisualStyle.accent-hover : transparent;
+                border-width: entry.focused ? 1px : 0px;
+                border-color: entry.focused ? VisualStyle.accent : transparent;
+                opacity: !entry.loaded ? 0 : (entry.cut ? 0.52 : 1);
+                background: entry.id == root.drop-hover-entry-id ? VisualStyle.selection-emphasis : (entry.selected ? VisualStyle.selection : grouped-card-touch.has-hover ? VisualStyle.accent-hover : transparent);
                 Image {
                     x: root.view-mode == 3 ? 4px : root.view-mode == 6 ? 8px + (root.layout-icon-size - self.width) / 2 : (parent.width - self.width) / 2;
                     y: root.view-mode == 3 ? 4px : 8px;
@@ -271,6 +279,7 @@ export component FileGrid inherits Rectangle {
                         && self.mouse-y >= grouped-file-name.y + (root.view-mode == 3 || root.view-mode == 6 ? max(0px, (grouped-file-name.height - grouped-file-name.preferred-height) / 2) : 0px)
                         && self.mouse-y < grouped-file-name.y + (root.view-mode == 3 || root.view-mode == 6 ? max(0px, (grouped-file-name.height - grouped-file-name.preferred-height) / 2) : 0px) + min(grouped-file-name.height, grouped-file-name.preferred-height)); }
                 }
+                if entry.loaded && !entry.group-header: Tooltip { text: @markdown("\{entry.name}"); }
             }
         }
     }
