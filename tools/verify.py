@@ -159,7 +159,7 @@ def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-reuse",
         action="store_true",
-        help="Do not reuse a successful full Debug validation for Release.",
+        help="Do not reuse a previous successful full Debug validation.",
     )
     parser.add_argument(
         "--live-shell",
@@ -521,7 +521,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         write_summary([failed_setup], mode, False)
         return 1
     reuse = (
-        args.release
+        not args.quick
         and not args.no_reuse
         and reusable_full_validation(VALIDATION_STAMP, fingerprint, DEBUG)
     )
@@ -536,12 +536,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
         }
         emit({"event": "validation_step", **reused})
         results = [reused]
-        prepared = run_step("build-cache", [sys.executable, str(ROOT / "tools" / "build.py"), "prepare"])
-        results.append(prepared)
-        if prepared["status"] != "passed":
-            write_summary(results, mode, reuse)
-            return 1
-        results.extend(execute_steps([("release", ["cargo", "build", "--release", "--locked"])], False))
+        if args.release:
+            prepared = run_step("build-cache", [sys.executable, str(ROOT / "tools" / "build.py"), "prepare"])
+            results.append(prepared)
+            if prepared["status"] != "passed":
+                write_summary(results, mode, reuse)
+                return 1
+            results.extend(execute_steps([("release", ["cargo", "build", "--release", "--locked"])], False))
     else:
         results = execute_steps(
             validation_steps(args.quick, args.release, live_shell_enabled(args.live_shell)),
@@ -551,7 +552,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if any(step["name"] in {"clippy", "test", "debug", "release"} and step["status"] != "skipped" for step in results):
         results.append(run_step("build-cache-finalize", [sys.executable, str(ROOT / "tools" / "build.py"), "finish"]))
     summary = write_summary(results, mode, reuse)
-    if summary["status"] == "passed" and not args.quick and not args.release:
+    if summary["status"] == "passed" and not args.quick and not args.release and not reuse:
         FULL_DEBUG_SUMMARY.write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

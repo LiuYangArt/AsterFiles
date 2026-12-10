@@ -859,18 +859,42 @@ pub(super) fn active_sidebar_id(app: &AppState, tab: &TabSession, window_id: Win
 fn project_status(ui: &AppWindow, app: &AppState, tab: &TabSession) {
     let operation_rows = operation_rows(app);
     ui.set_operations(ModelRc::new(VecModel::from(operation_rows)));
+    let notice_text = app
+        .operation_notice
+        .as_ref()
+        .map(|(_, message)| message.clone());
+    let rename_error = ui
+        .get_rename_editing()
+        .then(|| app.operation_errors.last().cloned())
+        .flatten();
     ui.set_operation_error(
-        app.operation_notice
-            .as_ref()
-            .map(|(_, message)| message.clone())
-            .or_else(|| {
-                ui.get_rename_editing()
-                    .then(|| app.operation_errors.last().cloned())
-                    .flatten()
-            })
+        notice_text
+            .clone()
+            .or_else(|| rename_error.clone())
             .unwrap_or_default()
             .into(),
     );
+    if let Some(message) = notice_text.filter(|value| !value.is_empty()) {
+        let meta = app.operation_notice_meta.as_ref();
+        ui.set_toast_visible(true);
+        ui.set_toast_message(message.into());
+        ui.set_toast_action_label(
+            meta.map(|value| value.action_label.as_str())
+                .unwrap_or_default()
+                .into(),
+        );
+        ui.set_toast_tone(meta.map(|value| value.tone as i32).unwrap_or(0));
+    } else if let Some(error) = rename_error.filter(|value| !value.is_empty()) {
+        ui.set_toast_visible(true);
+        ui.set_toast_message(error.into());
+        ui.set_toast_action_label("".into());
+        ui.set_toast_tone(ToastTone::Danger as i32);
+    } else {
+        ui.set_toast_visible(false);
+        ui.set_toast_message("".into());
+        ui.set_toast_action_label("".into());
+        ui.set_toast_tone(0);
+    }
     ui.set_selected_count(tab.selected.len() as i32);
     ui.set_context_menu_has_entry(!tab.selected.is_empty() || tab.focused.is_some());
     ui.set_status_text(status_text(tab, Texts::new(app.language)).into());

@@ -4,8 +4,9 @@ use super::file_operation_worker::{
     FileOperationEvent, FileOperationRequest, undo_source_kind, uses_local_recycle_batch,
 };
 use super::{
-    AppState, RefreshRegions, SharedSessions, WindowId, queue_completed_focus,
-    queue_completed_rename, refresh_all_windows, refresh_operation_badges, undo_failure_message,
+    AppState, RefreshRegions, SharedSessions, ToastAction, ToastMeta, ToastTone, WindowId,
+    queue_completed_focus, queue_completed_rename, refresh_all_windows, refresh_operation_badges,
+    undo_failure_message,
 };
 use crate::{
     domain::{
@@ -283,9 +284,9 @@ pub(super) fn enqueue_operation(
     Some(operation_id)
 }
 
-fn schedule_operation_notice_clear(state: SharedSessions, generation: u64) {
+fn schedule_operation_notice_clear(state: SharedSessions, generation: u64, duration: Duration) {
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(4));
+        thread::sleep(duration);
         let _ = slint::invoke_from_event_loop(move || {
             if let Ok(mut app) = state.lock()
                 && app
@@ -294,21 +295,51 @@ fn schedule_operation_notice_clear(state: SharedSessions, generation: u64) {
                     .is_some_and(|(current, _)| *current == generation)
             {
                 app.operation_notice = None;
+                app.operation_notice_meta = None;
             }
             refresh_all_windows(&state, RefreshRegions::STATUS);
         });
     });
 }
-pub(super) fn show_operation_notice(state: &SharedSessions, message: String) {
+pub(super) fn show_toast_notice(
+    state: &SharedSessions,
+    message: String,
+    tone: ToastTone,
+    action: ToastAction,
+    action_label: String,
+    duration: Duration,
+) {
     let generation = {
         let mut app = state.lock().expect("app state mutex is not poisoned");
         app.operation_notice_generation = app.operation_notice_generation.wrapping_add(1).max(1);
         let generation = app.operation_notice_generation;
         app.operation_notice = Some((generation, message));
+        app.operation_notice_meta = Some(ToastMeta {
+            action,
+            action_label,
+            tone,
+        });
         generation
     };
     refresh_all_windows(state, RefreshRegions::STATUS);
-    schedule_operation_notice_clear(state.clone(), generation);
+    schedule_operation_notice_clear(state.clone(), generation, duration);
+}
+pub(super) fn dismiss_toast_notice(state: &SharedSessions) {
+    if let Ok(mut app) = state.lock() {
+        app.operation_notice = None;
+        app.operation_notice_meta = None;
+    }
+    refresh_all_windows(state, RefreshRegions::STATUS);
+}
+pub(super) fn show_operation_notice(state: &SharedSessions, message: String) {
+    show_toast_notice(
+        state,
+        message,
+        ToastTone::Info,
+        ToastAction::None,
+        String::new(),
+        Duration::from_secs(4),
+    );
 }
 pub(super) fn request_undo(
     state: &SharedSessions,
@@ -332,7 +363,14 @@ pub(super) fn request_undo(
             Err(UndoBeginError::Busy) => {
                 let message = Texts::new(app.language).undo_busy().to_owned();
                 drop(app);
-                show_operation_notice(state, message);
+                show_toast_notice(
+                    state,
+                    message,
+                    ToastTone::Danger,
+                    ToastAction::None,
+                    String::new(),
+                    Duration::from_secs(4),
+                );
                 return;
             }
         };
@@ -684,11 +722,17 @@ pub(super) fn finish_file_operation(
             let notice = failure.clone();
             app.undo_history.finish(failed_undo_items, failure);
             if let Some(message) = notice {
+                let texts = Texts::new(app.language);
                 app.operation_notice_generation =
                     app.operation_notice_generation.wrapping_add(1).max(1);
                 let generation = app.operation_notice_generation;
                 app.operation_notice = Some((generation, message));
-                schedule_operation_notice_clear(state.clone(), generation);
+                app.operation_notice_meta = Some(ToastMeta {
+                    action: ToastAction::Undo,
+                    action_label: texts.undo_action_label().to_owned(),
+                    tone: ToastTone::Danger,
+                });
+                schedule_operation_notice_clear(state.clone(), generation, Duration::from_secs(6));
             }
         } else if terminal == OperationState::Completed
             && result.failed.is_empty()
@@ -699,7 +743,22 @@ pub(super) fn finish_file_operation(
             && let (Some(source_kind), Some(items)) = (undo_source_kind(kind), undo_items)
             && !items.is_empty()
         {
+            let count = task_items.len().max(1);
             app.undo_history.push(UndoEntry { source_kind, items });
+            let texts = Texts::new(app.language);
+            app.operation_notice_generation =
+                app.operation_notice_generation.wrapping_add(1).max(1);
+            let generation = app.operation_notice_generation;
+            app.operation_notice = Some((
+                generation,
+                texts.undoable_operation_completed(source_kind, count),
+            ));
+            app.operation_notice_meta = Some(ToastMeta {
+                action: ToastAction::Undo,
+                action_label: texts.undo_action_label().to_owned(),
+                tone: ToastTone::Success,
+            });
+            schedule_operation_notice_clear(state.clone(), generation, Duration::from_secs(6));
         }
         let undo_failure = if kind == FileOperationKind::Undo && !result.failed.is_empty() {
             Some(undo_failure_message(

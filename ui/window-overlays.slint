@@ -65,6 +65,12 @@ export component WindowOverlays inherits Rectangle {
     in property <length> window-actual-width;
     in property <length> window-height;
     in property <Point> window-origin;
+    in property <bool> toast-visible: false;
+    in property <string> toast-message: "";
+    in property <string> toast-action-label: "";
+    in property <int> toast-tone: 0;
+    callback trigger-toast-action();
+    callback dismiss-toast();
 
     public function dismiss-menus-and-drag-window(pointer-x: length, pointer-y: length) {
         root.context-menu-open = false; root.dismiss-context-menu();
@@ -193,6 +199,87 @@ export component WindowOverlays inherits Rectangle {
                 }
                 accessible-role: AccessibleRole.tab; accessible-id: root.accessibility-window-id + "/tabs-menu/" + tab.id; accessible-label: tab.title; accessible-item-selectable: true; accessible-item-selected: tab.active;
                 accessible-action-default => { root.tabs-menu-open = false; root.activate-tab(tab.id); root.reveal-tab(index); }
+            }
+        }
+    }
+
+    if root.toast-visible && root.toast-message != "": toast-banner := Rectangle {
+        private property <length> banner-width: min(max(240px, root.window-actual-width - 32px), 520px);
+        x: (root.window-actual-width - self.banner-width) / 2;
+        y: max(56px, root.window-height - 82px);
+        width: self.banner-width;
+        height: 40px;
+        z: 95;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.toast-tone == 2 ? VisualStyle.danger : VisualStyle.border;
+        background: VisualStyle.surface;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-id: "toast-banner";
+        accessible-label: root.toast-message;
+
+        Rectangle {
+            x: 0px; y: 0px; width: 4px; height: parent.height;
+            background: root.toast-tone == 2 ? VisualStyle.danger : VisualStyle.accent;
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.toast-message;
+                color: root.toast-tone == 2 ? VisualStyle.danger : VisualStyle.text-primary;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-id: "toast-message";
+            }
+            if root.toast-action-label != "": Rectangle {
+                height: 26px;
+                y: 7px;
+                border-radius: 5px;
+                background: toast-action-touch.pressed ? VisualStyle.selection-emphasis : toast-action-touch.has-hover ? VisualStyle.selection : VisualStyle.accent-hover;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.toast-action-label;
+                        color: VisualStyle.accent;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                toast-action-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.trigger-toast-action(); }
+                }
+                accessible-role: button;
+                accessible-id: "toast-action";
+                accessible-label: root.toast-action-label;
+                accessible-action-default => { root.trigger-toast-action(); }
+            }
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                y: 7px;
+                border-radius: 5px;
+                background: toast-dismiss-touch.pressed ? VisualStyle.surface-pressed : toast-dismiss-touch.has-hover ? VisualStyle.surface-hover : transparent;
+                Image {
+                    x: 7px; y: 7px; width: 12px; height: 12px;
+                    source: IconMap.action-close;
+                    colorize: VisualStyle.text-secondary;
+                }
+                toast-dismiss-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-toast(); }
+                }
+                accessible-role: button;
+                accessible-id: "toast-dismiss";
+                accessible-label: UiTexts.values.text-dismiss-notice;
+                accessible-action-default => { root.dismiss-toast(); }
             }
         }
     }

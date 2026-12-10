@@ -116,6 +116,28 @@ pub(super) fn wire_operations(
 
     rename_submission::wire(ui, state, &operation_sender, &workers.directory);
 
+    let state_for_dismiss = state.clone();
+    ui.on_dismiss_toast(move || {
+        file_operation_coordinator::dismiss_toast_notice(&state_for_dismiss.shared);
+    });
+    let weak_for_toast = ui.as_weak();
+    let state_for_toast = state.clone();
+    ui.on_trigger_toast_action(move || {
+        let action = state_for_toast
+            .lock()
+            .ok()
+            .and_then(|app| app.operation_notice_meta.as_ref().map(|meta| meta.action))
+            .unwrap_or(ToastAction::None);
+        file_operation_coordinator::dismiss_toast_notice(&state_for_toast.shared);
+        if let Some(ui) = weak_for_toast.upgrade() {
+            match action {
+                ToastAction::Undo => ui.invoke_request_undo(),
+                ToastAction::RestoreTab => ui.invoke_restore_tab(),
+                ToastAction::None => {}
+            }
+        }
+    });
+
     let weak = ui.as_weak();
     let state_for_delete = state.clone();
     let sender_for_delete = operation_sender.clone();
@@ -154,6 +176,7 @@ pub(super) fn wire_close(
         match action {
             WindowCloseAction::ConfirmApplicationExit => {
                 if let (Some(ui), Some(exit_ui)) = (weak.upgrade(), exit_weak.upgrade()) {
+                    prepare_exit_confirmation(&state_for_close.shared, &exit_ui);
                     show_confirmation_window(&ui, None, &exit_ui);
                 }
             }

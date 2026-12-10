@@ -498,6 +498,23 @@ class VerifyTests(unittest.TestCase):
     def test_reused_validation_points_to_preserved_full_summary(self) -> None:
         self.assertNotEqual(verify.SUMMARY, verify.FULL_DEBUG_SUMMARY)
 
+    def test_default_full_debug_reuses_matching_validation_without_rebuilding(self) -> None:
+        with patch.object(
+            verify, "stop_repository_processes", return_value=[]
+        ), patch.object(verify, "worktree_fingerprint", return_value="same"), patch.object(
+            verify, "reusable_full_validation", return_value=True
+        ), patch.object(verify, "run_step") as run_step, patch.object(
+            verify, "execute_steps"
+        ) as execute_steps, patch.object(
+            verify, "write_summary", return_value={"status": "passed", "generated_utc": "now"}
+        ) as write_summary, patch.object(
+            verify, "emit"
+        ):
+            self.assertEqual(verify.main([]), 0)
+            run_step.assert_not_called()
+            execute_steps.assert_not_called()
+            self.assertTrue(write_summary.call_args.args[2])
+
     def test_process_filter_only_matches_repository_builds(self) -> None:
         self.assertTrue(verify.same_path(verify.DEBUG, verify.DEBUG))
         self.assertFalse(

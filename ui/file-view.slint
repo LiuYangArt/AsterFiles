@@ -445,17 +445,16 @@ export component FileView inherits Rectangle {
                 x: 14px;
                 width: max(0px, parent.width - (root.operations.length > 0 ? 238px : 114px));
                 height: parent.height;
-                private property <string> active-status: root.operation-error != "" ? root.operation-error : root.status-text;
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    text: parent.active-status;
-                    color: root.operation-error != "" ? VisualStyle.danger : VisualStyle.text-tertiary;
+                    text: root.status-text;
+                    color: VisualStyle.text-tertiary;
                     font-size: 11px;
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                if self.active-status != "": Tooltip { text: @markdown("\{parent.active-status}"); }
+                if root.status-text != "": Tooltip { text: @markdown("\{root.status-text}"); }
             }
             Rectangle {
                 x: root.operations.length > 0 ? parent.width - 220px : parent.width - 98px;

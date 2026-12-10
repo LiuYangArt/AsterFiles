@@ -22,7 +22,7 @@ python tools/verify.py --release # 收尾：若工作树指纹未变则复用完
 ./tools/finish-issue.ps1 <编号> -Message '<提交说明>' -Paths @('<文件1>', '<文件2>')
 ```
 
-脚本只暂存 `-Paths` 指定文件（存在其他未暂存/未跟踪变更时拒绝），依次完成 Release 验证、差异检查、提交、回写 Issue、移至 Project `Done` 并关闭；不自动推送或发布。
+脚本只暂存 `-Paths` 指定文件（存在其他未暂存/未跟踪变更时拒绝），默认运行/复用完整 Debug 验证（需要本地 Release 构建验证时加 `-Release`），依次完成差异检查、提交、回写 Issue、移至 Project `Done` 并关闭；不自动推送或发布。
 
 ## Windows CI
 

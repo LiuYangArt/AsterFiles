@@ -593,3 +593,48 @@ fn issue_202_standalone_dialogs_support_escape_and_default_safe_focus() {
     send_escape(rename.window());
     assert_eq!(cancelled.get(), 1);
 }
+
+#[test]
+fn issue_203_toast_banner_action_and_dismiss_are_accessible() {
+    use crate::app::{AppWindow, UiTexts};
+    use crate::i18n::{Language, Texts};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_toast_visible(true);
+    ui.set_toast_message("Moved 3 items to Recycle Bin".into());
+    ui.set_toast_action_label("Undo (Ctrl+Z)".into());
+    ui.set_toast_tone(1);
+
+    let triggered = Rc::new(Cell::new(0));
+    let triggered_flag = triggered.clone();
+    ui.on_trigger_toast_action(move || triggered_flag.set(triggered_flag.get() + 1));
+
+    let dismissed = Rc::new(Cell::new(0));
+    let dismissed_flag = dismissed.clone();
+    ui.on_dismiss_toast(move || dismissed_flag.set(dismissed_flag.get() + 1));
+
+    assert_eq!(
+        by_id(&ui, "toast-message").accessible_label().as_deref(),
+        Some("Moved 3 items to Recycle Bin")
+    );
+    let action = by_id(&ui, "toast-action");
+    assert_eq!(action.accessible_label().as_deref(), Some("Undo (Ctrl+Z)"));
+    action.invoke_accessible_default_action();
+    assert_eq!(triggered.get(), 1);
+
+    let dismiss = by_id(&ui, "toast-dismiss");
+    assert_eq!(
+        dismiss.accessible_label().as_deref(),
+        Some("Dismiss notification")
+    );
+    dismiss.invoke_accessible_default_action();
+    assert_eq!(dismissed.get(), 1);
+}

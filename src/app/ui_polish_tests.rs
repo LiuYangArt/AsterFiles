@@ -270,3 +270,37 @@ fn issue_202_focus_only_and_tab_navigation_and_quick_menu_hints_work() {
         );
     }
 }
+
+#[test]
+fn issue_203_toast_projection_and_exit_confirmation_verbs_work() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = AppState::new_for_test(vec![PathBuf::from(r"C:\work")], 0, [0, 1, 2, 3]);
+    let window_id = app.active_window;
+    let state = WindowSessions::new(Arc::new(Mutex::new(app)), window_id);
+    let ui = AppWindow::new().unwrap();
+
+    file_operation_coordinator::show_toast_notice(
+        &state.shared,
+        "已移入回收站（2 项）".to_owned(),
+        ToastTone::Success,
+        ToastAction::Undo,
+        "撤销 (Ctrl+Z)".to_owned(),
+        Duration::from_secs(6),
+    );
+    refresh_ui(&ui, &state);
+    assert!(ui.get_toast_visible());
+    assert_eq!(ui.get_toast_message().as_str(), "已移入回收站（2 项）");
+    assert_eq!(ui.get_toast_action_label().as_str(), "撤销 (Ctrl+Z)");
+    assert_eq!(ui.get_toast_tone(), ToastTone::Success as i32);
+    assert_eq!(ui.get_operation_error().as_str(), "已移入回收站（2 项）");
+
+    file_operation_coordinator::dismiss_toast_notice(&state.shared);
+    refresh_ui(&ui, &state);
+    assert!(!ui.get_toast_visible());
+    assert_eq!(ui.get_toast_message().as_str(), "");
+
+    let exit_ui = ConfirmationWindow::new().unwrap();
+    exit_ui.set_kind(2);
+    prepare_exit_confirmation(&state.shared, &exit_ui);
+    assert_eq!(exit_ui.get_primary_text().as_str(), "取消任务并退出");
+}

@@ -82,7 +82,7 @@ export component ConfirmationWindow inherits Window {
                     alignment: end; spacing: 8px;
                     if root.kind == 0: StandaloneActionButton { width: 96px; focusable: true; focus-trigger: root.default-focus-trigger; accessible-id: "dialog-cancel"; label: root.cancel-text; clicked => { root.safe-cancel(); } }
                     if root.kind == 2: StandaloneActionButton { width: 120px; focusable: true; focus-trigger: root.default-focus-trigger; accessible-id: "confirmation-secondary"; label: root.secondary-text; clicked => { root.secondary-action(); } }
-                    StandaloneActionButton { width: root.kind == 2 ? 150px : 96px; focusable: true; accessible-id: "confirmation-primary"; label: root.primary-text; dangerous: root.kind == 0; clicked => { root.primary-action(); } }
+                    StandaloneActionButton { width: root.kind == 2 ? 196px : 148px; focusable: true; accessible-id: "confirmation-primary"; label: root.primary-text; dangerous: root.kind == 0; clicked => { root.primary-action(); } }
                 }
             }
         }

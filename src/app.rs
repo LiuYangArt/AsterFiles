@@ -1733,6 +1733,7 @@ struct AppState {
     undo_history: UndoHistory,
     operation_errors: Vec<String>,
     operation_notice: Option<(u64, String)>,
+    operation_notice_meta: Option<ToastMeta>,
     operation_notice_generation: u64,
     rename_targets: HashMap<WindowId, actions::EntryTarget>,
     submitted_renames: HashMap<OperationId, rename_submission::Submission>,
@@ -1955,6 +1956,7 @@ impl AppState {
             undo_history: UndoHistory::default(),
             operation_errors: Vec::new(),
             operation_notice: None,
+            operation_notice_meta: None,
             operation_notice_generation: 0,
             rename_targets: HashMap::new(),
             submitted_renames: HashMap::new(),
@@ -5871,53 +5873,53 @@ fn request_permanent_delete(
         Some((tab.id, place, entries, app.language))
     });
     if let Some((tab_id, place, entries, language)) = remote_pending {
+        let count = entries.len().max(1);
         if let Ok(mut app) = state.lock() {
             app.pending_permanent_delete = None;
             app.pending_imported_network_location_remove = None;
             app.pending_webdav_delete = Some((tab_id, place, entries));
         }
         delete_ui.set_kind(0);
-        let (title, detail, primary) = match language {
+        let (title, detail) = match language {
             Language::Chinese => (
                 "永久删除远端项目？",
                 "此操作将在 WebDAV 服务器上永久删除所选项目，不会进入 Windows 回收站，也无法撤销。",
-                "永久删除",
             ),
             Language::English => (
                 "Permanently delete remote items?",
                 "This will permanently delete the selected items from the WebDAV server. They will not go to the Windows Recycle Bin and cannot be undone.",
-                "Delete",
             ),
         };
+        let primary = Texts::new(language).permanent_delete_action(count);
         delete_ui.set_title_text(title.into());
         delete_ui.set_detail_text(detail.into());
         delete_ui.set_primary_text(primary.into());
         show_confirmation_window(ui, None, delete_ui);
         return;
     }
-    let pending = pending_permanent_delete(state);
-    if pending.is_none() {
+    let Some(pending) = pending_permanent_delete(state) else {
         return;
-    }
+    };
+    let count = pending.1.len().max(1);
     let language = state
         .lock()
         .map(|app| app.language)
         .unwrap_or(Language::Chinese);
-    let (title, detail, primary) = match language {
-        Language::Chinese => ("永久删除所选项目？", "此操作无法撤销。", "删除"),
+    let (title, detail) = match language {
+        Language::Chinese => ("永久删除所选项目？", "此操作无法撤销。"),
         Language::English => (
             "Permanently delete selected items?",
             "This action cannot be undone.",
-            "Delete",
         ),
     };
+    let primary = Texts::new(language).permanent_delete_action(count);
     delete_ui.set_kind(0);
     delete_ui.set_title_text(title.into());
     delete_ui.set_detail_text(detail.into());
     delete_ui.set_primary_text(primary.into());
     if let Ok(mut app) = state.lock() {
         app.pending_webdav_delete = None;
-        app.pending_permanent_delete = pending;
+        app.pending_permanent_delete = Some(pending);
     }
     platform::windows::window_trace::log_diagnostic(
         "permanent-delete-confirmation-requested",
@@ -10888,6 +10890,7 @@ fn wire_mouse_navigation(
                     if let Some(ui) = weak.upgrade()
                         && let Some(exit_ui) = exit_weak.upgrade()
                     {
+                        prepare_exit_confirmation(&shared_state, &exit_ui);
                         show_confirmation_window(&ui, None, &exit_ui);
                     }
                     return EventResult::PreventDefault;
@@ -12858,6 +12861,11 @@ fn wire_debug_showcase(
         match kind {
             0 => {
                 if let Some(window) = delete_weak.upgrade() {
+                    let language = state
+                        .lock()
+                        .map(|app| app.language)
+                        .unwrap_or(Language::Chinese);
+                    window.set_primary_text(Texts::new(language).permanent_delete_action(3).into());
                     show_confirmation_window(&ui, None, &window);
                     window.set_demo_mode(true);
                 }
@@ -12897,6 +12905,13 @@ fn wire_debug_showcase(
             }
             2 => {
                 if let Some(window) = exit_weak.upgrade() {
+                    let language = state
+                        .lock()
+                        .map(|app| app.language)
+                        .unwrap_or(Language::Chinese);
+                    window.set_primary_text(
+                        Texts::new(language).cancel_tasks_and_exit_action(2).into(),
+                    );
                     show_confirmation_window(&ui, None, &window);
                     window.set_demo_mode(true);
                 }
@@ -12966,6 +12981,47 @@ fn grid_focus_columns(view_mode: i32, grid_column_count: i32) -> i32 {
 fn page_focus_step(viewport_height: f32, row_height: f32, columns: i32) -> i32 {
     let rows = (viewport_height / row_height.max(1.0)).floor().max(1.0) as i32;
     rows.saturating_mul(columns.max(1))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastAction {
+    None,
+    Undo,
+    RestoreTab,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastTone {
+    Info = 0,
+    Success = 1,
+    Danger = 2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToastMeta {
+    action: ToastAction,
+    action_label: String,
+    tone: ToastTone,
+}
+
+fn prepare_exit_confirmation(state: &SharedSessions, exit_ui: &ConfirmationWindow) {
+    let (language, active_tasks) = state
+        .lock()
+        .map(|app| {
+            let local_active = app
+                .operations
+                .iter()
+                .filter(|task| task.state.is_active())
+                .count();
+            let remote_active = usize::from(webdav_ui::has_active_transfer());
+            (app.language, local_active.saturating_add(remote_active))
+        })
+        .unwrap_or((Language::Chinese, 1));
+    exit_ui.set_primary_text(
+        Texts::new(language)
+            .cancel_tasks_and_exit_action(active_tasks)
+            .into(),
+    );
 }
 
 fn show_confirmation_window(

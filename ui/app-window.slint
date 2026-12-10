@@ -163,6 +163,12 @@ export component AppWindow inherits Window {
     private property <string> grid-rename-context <=> overlays.grid-rename-context;
     changed rename-editing => { if !root.rename-editing { root.grid-rename-anchor-id = -1; } }
     in property <string> operation-error: "";
+    in property <bool> toast-visible <=> overlays.toast-visible;
+    in property <string> toast-message <=> overlays.toast-message;
+    in property <string> toast-action-label <=> overlays.toast-action-label;
+    in property <int> toast-tone <=> overlays.toast-tone;
+    callback trigger-toast-action <=> overlays.trigger-toast-action;
+    callback dismiss-toast <=> overlays.dismiss-toast;
     in property <bool> context-menu-has-entry: false;
     in-out property <bool> quick-access-expanded: true;
     in-out property <bool> libraries-expanded: true;

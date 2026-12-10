@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 
 [CmdletBinding()]
 param(
@@ -11,6 +11,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
     [string[]]$Paths,
+    [switch]$Release,
     [switch]$NoReuse
 )
 
@@ -47,10 +48,14 @@ $untracked = @(& git ls-files --others --exclude-standard)
 if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect untracked files.' }
 if ($untracked.Count -gt 0) { throw "Untracked files remain: $($untracked -join ', ')" }
 
-$verifyArguments = @('tools/verify.py', '--release')
+$verifyArguments = @('tools/verify.py')
+if ($Release) { $verifyArguments += '--release' }
 if ($NoReuse) { $verifyArguments += '--no-reuse' }
 & python @verifyArguments
-if ($LASTEXITCODE -ne 0) { throw 'Release validation failed; finish was cancelled.' }
+if ($LASTEXITCODE -ne 0) {
+    $kind = if ($Release) { 'Release' } else { 'Debug' }
+    throw "$kind validation failed; finish was cancelled."
+}
 
 & git diff --cached --check
 if ($LASTEXITCODE -ne 0) { throw 'Staged changes failed whitespace validation.' }
@@ -59,12 +64,22 @@ if ($LASTEXITCODE -ne 0) { throw 'Git commit failed.' }
 $commit = ([string](& git rev-parse --short HEAD)).Trim()
 
 $summary = Join-Path $repositoryRoot 'artifacts/verify/summary.json'
+$validationLine = if ($Release) {
+    '- Release 收尾验证通过：格式、Clippy、测试、全部无界面场景与 Release 构建。'
+} else {
+    '- 完整验证通过：格式、Clippy、测试、全部无界面场景与 Debug 构建。'
+}
+$binaryLine = if ($Release) {
+    '- Release 程序：``target/release/asterfiles.exe``'
+} else {
+    '- Debug 程序：``target/debug/asterfiles.exe``'
+}
 $comment = @"
 用户已确认验收完成。
 
-- Release 收尾验证通过：格式、Clippy、测试、全部无界面场景与 Release 构建。
+$validationLine
 - 验证汇总：``artifacts/verify/summary.json``
-- Release 程序：``target/release/asterfiles.exe``
+$binaryLine
 - Commit：``$commit``
 "@
 Complete-GitHubIssue -Issue $Issue -Repository $repository -Comment $comment `

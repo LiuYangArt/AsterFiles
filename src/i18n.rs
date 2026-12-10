@@ -138,6 +138,7 @@ ui_texts! {
     text_address: ("路径", "Path"),
     text_breadcrumb_overflow: ("显示隐藏的上级目录", "Show hidden parent folders"),
     text_cancel_edit: ("取消编辑", "Cancel editing"),
+    text_dismiss_notice: ("关闭提示", "Dismiss notification"),
     text_search_recursive: ("搜索当前文件夹及子文件夹", "Search current folder and subfolders"),
     text_search_current: ("仅搜索当前文件夹", "Search current folder only"),
     text_search_global_disabled: ("全局搜索不支持切换范围", "Search depth is unavailable for global search"),
@@ -292,6 +293,67 @@ impl Texts {
 
     pub fn undo_unavailable(self) -> &'static str {
         self.choose("撤销工作线程不可用", "The undo worker is unavailable")
+    }
+
+    pub fn undo_action_label(self) -> &'static str {
+        self.choose("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)")
+    }
+
+    pub fn reopen_tab_action_label(self) -> &'static str {
+        self.choose("恢复 (Ctrl+Shift+T)", "Reopen (Ctrl+Shift+T)")
+    }
+
+    pub fn undoable_operation_completed(
+        self,
+        kind: crate::domain::file_operations::UndoSourceKind,
+        count: usize,
+    ) -> String {
+        use crate::domain::file_operations::UndoSourceKind;
+        match (self.language, kind, count) {
+            (Language::Chinese, UndoSourceKind::RecycleDelete, n) => {
+                format!("已移入回收站（{n} 项）")
+            }
+            (Language::Chinese, UndoSourceKind::Move, n) => format!("已移动 {n} 项"),
+            (Language::Chinese, UndoSourceKind::Copy, n) => format!("已复制 {n} 项"),
+            (Language::Chinese, UndoSourceKind::Rename, _) => "已重命名".to_owned(),
+            (Language::Chinese, UndoSourceKind::CreateFolder, _) => "已新建文件夹".to_owned(),
+            (Language::English, UndoSourceKind::RecycleDelete, 1) => {
+                "Moved 1 item to Recycle Bin".to_owned()
+            }
+            (Language::English, UndoSourceKind::RecycleDelete, n) => {
+                format!("Moved {n} items to Recycle Bin")
+            }
+            (Language::English, UndoSourceKind::Move, 1) => "Moved 1 item".to_owned(),
+            (Language::English, UndoSourceKind::Move, n) => format!("Moved {n} items"),
+            (Language::English, UndoSourceKind::Copy, 1) => "Copied 1 item".to_owned(),
+            (Language::English, UndoSourceKind::Copy, n) => format!("Copied {n} items"),
+            (Language::English, UndoSourceKind::Rename, _) => "Renamed".to_owned(),
+            (Language::English, UndoSourceKind::CreateFolder, _) => "Created folder".to_owned(),
+        }
+    }
+
+    pub fn closed_tab_notice(self, title: &str) -> String {
+        match self.language {
+            Language::Chinese => format!("已关闭标签页“{title}”"),
+            Language::English => format!("Closed tab “{title}”"),
+        }
+    }
+
+    pub fn permanent_delete_action(self, count: usize) -> String {
+        match (self.language, count) {
+            (Language::Chinese, n) => format!("永久删除 {n} 项"),
+            (Language::English, 1) => "Delete 1 item".to_owned(),
+            (Language::English, n) => format!("Delete {n} items"),
+        }
+    }
+
+    pub fn cancel_tasks_and_exit_action(self, active_tasks: usize) -> String {
+        match (self.language, active_tasks) {
+            (Language::Chinese, 0 | 1) => "取消任务并退出".to_owned(),
+            (Language::Chinese, n) => format!("取消 {n} 个任务并退出"),
+            (Language::English, 0 | 1) => "Cancel task and exit".to_owned(),
+            (Language::English, n) => format!("Cancel {n} tasks and exit"),
+        }
     }
 
     pub fn reveal_target_missing(self) -> &'static str {
@@ -790,6 +852,55 @@ mod tests {
         assert_eq!(
             en.conflict_comparison_badges(false, Some(512), older, false, Some(2048), newer),
             (String::new(), "Newer · Larger".to_owned())
+        );
+    }
+
+    #[test]
+    fn issue_203_toast_and_specific_verb_confirmations_format_in_both_languages() {
+        use crate::domain::file_operations::UndoSourceKind;
+
+        let zh = Texts::new(Language::Chinese);
+        assert_eq!(
+            zh.undoable_operation_completed(UndoSourceKind::RecycleDelete, 3),
+            "已移入回收站（3 项）"
+        );
+        assert_eq!(
+            zh.undoable_operation_completed(UndoSourceKind::Move, 2),
+            "已移动 2 项"
+        );
+        assert_eq!(
+            zh.undoable_operation_completed(UndoSourceKind::Copy, 4),
+            "已复制 4 项"
+        );
+        assert_eq!(
+            zh.undoable_operation_completed(UndoSourceKind::Rename, 1),
+            "已重命名"
+        );
+        assert_eq!(
+            zh.undoable_operation_completed(UndoSourceKind::CreateFolder, 1),
+            "已新建文件夹"
+        );
+        assert_eq!(zh.closed_tab_notice("Docs"), "已关闭标签页“Docs”");
+        assert_eq!(zh.permanent_delete_action(3), "永久删除 3 项");
+        assert_eq!(zh.cancel_tasks_and_exit_action(1), "取消任务并退出");
+        assert_eq!(zh.cancel_tasks_and_exit_action(2), "取消 2 个任务并退出");
+
+        let en = Texts::new(Language::English);
+        assert_eq!(
+            en.undoable_operation_completed(UndoSourceKind::RecycleDelete, 1),
+            "Moved 1 item to Recycle Bin"
+        );
+        assert_eq!(
+            en.undoable_operation_completed(UndoSourceKind::RecycleDelete, 3),
+            "Moved 3 items to Recycle Bin"
+        );
+        assert_eq!(en.closed_tab_notice("Docs"), "Closed tab “Docs”");
+        assert_eq!(en.permanent_delete_action(1), "Delete 1 item");
+        assert_eq!(en.permanent_delete_action(4), "Delete 4 items");
+        assert_eq!(en.cancel_tasks_and_exit_action(1), "Cancel task and exit");
+        assert_eq!(
+            en.cancel_tasks_and_exit_action(3),
+            "Cancel 3 tasks and exit"
         );
     }
 }

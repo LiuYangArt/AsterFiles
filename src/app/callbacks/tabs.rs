@@ -71,11 +71,32 @@ pub(super) fn wire_tabs(
             TabId(tab_id as u32)
         };
         let before = app.active_window_state().active_tab;
+        let before_count = app.active_window_state().tab_order.len();
+        let closing_title = app
+            .active_window_state()
+            .tabs
+            .get(&target)
+            .filter(|tab| tab.kind != TabKind::Settings)
+            .and_then(|tab| tab.visible_location())
+            .map(|location| navigation_display_name(location, app.language));
+        let language = app.language;
         if app.active_window_state().tabs.contains_key(&target) {
             app.close_tab(target);
         }
+        let closed = app.active_window_state().tab_order.len() < before_count;
         let active_changed = before != app.active_window_state().active_tab;
         drop(app);
+        if closed && let Some(title) = closing_title {
+            let texts = Texts::new(language);
+            file_operation_coordinator::show_toast_notice(
+                &state_for_close.shared,
+                texts.closed_tab_notice(&title),
+                ToastTone::Info,
+                ToastAction::RestoreTab,
+                texts.reopen_tab_action_label().to_owned(),
+                Duration::from_secs(6),
+            );
+        }
         if let Some(ui) = weak.upgrade() {
             let regions = if active_changed {
                 RefreshRegions::CONTENT
