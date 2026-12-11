@@ -202,8 +202,8 @@ export component AppWindow inherits Window {
     in property <bool> sort-descending: false;
     in property <int> page-state: 0;
     in property <bool> loading-hint-visible: false; in property <bool> loading-cancel-visible: false; in property <bool> can-write-directory: false; in property <bool> can-paste-directory: false; in property <bool> search-can-switch-global: false;
-    in property <int> address-intent-kind <=> navigation.address-intent-kind; in property <string> address-intent-label <=> navigation.address-intent-label; in property <[AddressCompletionRow]> address-completions <=> overlays.address-completions; in property <int> address-completion-index <=> overlays.address-completion-index;
-    callback address-completion-move <=> navigation.address-completion-move; callback address-completion-complete <=> navigation.address-completion-complete; callback pick-address-completion <=> overlays.pick-address-completion;
+    in property <int> address-intent-kind <=> navigation.address-intent-kind; in property <string> address-intent-label <=> navigation.address-intent-label; in property <[AddressCompletionRow]> address-completions <=> overlays.address-completions; in property <int> address-completion-index <=> overlays.address-completion-index; in property <int> drop-intent-kind <=> overlays.drop-intent-kind; in property <string> drop-intent-label <=> overlays.drop-intent-label;
+    callback address-completion-move <=> navigation.address-completion-move; callback address-completion-complete <=> navigation.address-completion-complete; callback pick-address-completion <=> overlays.pick-address-completion; callback request-redo();
     in property <bool> in-page-filter-active: false; in-out property <string> in-page-filter-text: ""; in property <string> in-page-filter-count: ""; in property <bool> in-page-filter-can-subfolders: true; in-out property <bool> in-page-filter-focused: false; private property <int> in-page-filter-focus-generation: 0;
     callback in-page-filter-changed(string); callback clear-in-page-filter(); callback escalate-in-page-filter-subfolders(); callback escalate-in-page-filter-global(); callback focus-file-list-from-filter();
     in property <int> loading-hint-generation: 0;
@@ -419,7 +419,7 @@ export component AppWindow inherits Window {
     in-out property <length> context-menu-anchor-y <=> overlays.context-menu-anchor-y;
     private property <length> keyboard-menu-anchor-x: 24px;
     private property <length> keyboard-menu-anchor-y: 140px;
-    private property <int> settings-section: 0;
+    in-out property <int> settings-section: 0;
     private property <bool> minimal: root.window-width < 900px;
     in-out property <bool> column-dragging <=> overlays.column-dragging;
     private property <bool> column-drag-pointer-active: false;

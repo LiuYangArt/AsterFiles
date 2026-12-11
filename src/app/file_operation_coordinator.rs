@@ -424,6 +424,82 @@ pub(super) fn show_operation_notice(state: &SharedSessions, message: String) {
         Duration::from_secs(4),
     );
 }
+pub(super) fn request_redo(
+    state: &SharedSessions,
+    sender: &mpsc::Sender<FileOperationRequest>,
+    origin_tab: TabId,
+) {
+    let request = {
+        let mut app = state.lock().expect("app state mutex is not poisoned");
+        let busy = app
+            .operations
+            .iter()
+            .any(|task| task.resource == OperationResource::Local && task.state.is_active());
+        let redo = match app.undo_history.begin_redo(busy) {
+            Ok(entry) => entry,
+            Err(UndoBeginError::Empty) => {
+                let message = Texts::new(app.language).redo_empty().to_owned();
+                drop(app);
+                show_operation_notice(state, message);
+                return;
+            }
+            Err(UndoBeginError::Busy) => {
+                let message = Texts::new(app.language).redo_busy().to_owned();
+                drop(app);
+                show_toast_notice(
+                    state,
+                    message,
+                    ToastTone::Danger,
+                    ToastAction::None,
+                    String::new(),
+                    Duration::from_secs(4),
+                );
+                return;
+            }
+        };
+        let resource = operation_resource(&redo.items);
+        let submitted_id = app
+            .operations
+            .submit(resource, redo.kind, Some(origin_tab), redo.items);
+        let Some(id) = app.operations.start_next(resource).ok().flatten() else {
+            let message = Texts::new(app.language).redo_unavailable().to_owned();
+            app.operations.abort_before_dispatch(submitted_id);
+            app.undo_history
+                .finish_redo(false, None, Some(message.clone()));
+            drop(app);
+            show_operation_notice(state, message);
+            return;
+        };
+        let _ = app.operations.mark_running(id);
+        app.active_redo_operation = Some(id);
+        let task = app.operations.task(id).expect("started redo task exists");
+        FileOperationRequest {
+            id,
+            kind: task.kind,
+            resource: task.resource,
+            items: task.items.clone(),
+            undo_items: Vec::new(),
+            undo_source_manifests: vec![None; task.items.len()],
+            cancellation: task.cancellation.clone(),
+        }
+    };
+    refresh_operation_badges(state);
+    let operation_id = request.id;
+    if sender.send(request).is_err()
+        && let Ok(mut app) = state.lock()
+    {
+        let message = Texts::new(app.language).redo_unavailable().to_owned();
+        if app.active_redo_operation == Some(operation_id) {
+            app.active_redo_operation = None;
+        }
+        app.operations.abort_before_dispatch(operation_id);
+        app.undo_history
+            .finish_redo(false, None, Some(message.clone()));
+        drop(app);
+        show_operation_notice(state, message);
+    }
+}
+
 pub(super) fn request_undo(
     state: &SharedSessions,
     sender: &mpsc::Sender<FileOperationRequest>,
@@ -895,6 +971,10 @@ pub(super) fn finish_file_operation(
                 }
             }
         }
+        let is_redo_op = app.active_redo_operation == Some(id);
+        if is_redo_op {
+            app.active_redo_operation = None;
+        }
         if kind == FileOperationKind::Undo {
             let failure = failed_undo_items
                 .first()
@@ -913,7 +993,52 @@ pub(super) fn finish_file_operation(
                     tone: ToastTone::Danger,
                 });
                 schedule_operation_notice_clear(state.clone(), generation, Duration::from_secs(6));
+            } else if app.undo_history.can_redo() {
+                let texts = Texts::new(app.language);
+                app.operation_notice_generation =
+                    app.operation_notice_generation.wrapping_add(1).max(1);
+                let generation = app.operation_notice_generation;
+                app.operation_notice = Some((
+                    generation,
+                    texts.undo_operation_name(undo_task_source_kind).to_owned(),
+                ));
+                app.operation_notice_meta = Some(ToastMeta {
+                    action: ToastAction::Redo,
+                    action_label: texts.redo_action_button().to_owned(),
+                    tone: ToastTone::Info,
+                });
+                schedule_operation_notice_clear(state.clone(), generation, Duration::from_secs(5));
             }
+        } else if is_redo_op {
+            let succeeded = terminal == OperationState::Completed
+                && result.failed.is_empty()
+                && result.skipped.is_empty()
+                && task_items
+                    .iter()
+                    .all(|item| item.state == ItemState::Succeeded && item.error.is_none());
+            let redo_entry = undo_source_kind(kind).map(|source_kind| {
+                crate::domain::file_operations::RedoEntry {
+                    source_kind,
+                    kind,
+                    items: task_items
+                        .iter()
+                        .map(|item| {
+                            OperationItem::pending(item.source.clone(), item.destination.clone())
+                        })
+                        .collect(),
+                }
+            });
+            let undo_pair = if succeeded
+                && let (Some(source_kind), Some(items)) = (undo_source_kind(kind), undo_items)
+                && !items.is_empty()
+            {
+                Some((UndoEntry { source_kind, items }, redo_entry))
+            } else {
+                None
+            };
+            let failure =
+                (!succeeded).then(|| Texts::new(app.language).redo_unavailable().to_owned());
+            app.undo_history.finish_redo(succeeded, undo_pair, failure);
         } else if terminal == OperationState::Completed
             && result.failed.is_empty()
             && result.skipped.is_empty()
@@ -924,7 +1049,18 @@ pub(super) fn finish_file_operation(
             && !items.is_empty()
         {
             let count = task_items.len().max(1);
-            app.undo_history.push(UndoEntry { source_kind, items });
+            let redo_entry = Some(crate::domain::file_operations::RedoEntry {
+                source_kind,
+                kind,
+                items: task_items
+                    .iter()
+                    .map(|item| {
+                        OperationItem::pending(item.source.clone(), item.destination.clone())
+                    })
+                    .collect(),
+            });
+            app.undo_history
+                .push_with_redo(UndoEntry { source_kind, items }, redo_entry);
             let texts = Texts::new(app.language);
             app.operation_notice_generation =
                 app.operation_notice_generation.wrapping_add(1).max(1);

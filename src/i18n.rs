@@ -323,6 +323,118 @@ impl Texts {
         self.choose("没有可撤销的文件操作", "There is no file operation to undo")
     }
 
+    pub fn redo_empty(self) -> &'static str {
+        self.choose("没有可重做的文件操作", "There is no file operation to redo")
+    }
+
+    pub fn redo_busy(self) -> &'static str {
+        self.choose(
+            "文件操作进行中，暂时无法重做",
+            "Wait for the current file operation before redoing",
+        )
+    }
+
+    pub fn redo_unavailable(self) -> &'static str {
+        self.choose("重做工作线程不可用", "The redo worker is unavailable")
+    }
+
+    pub fn redo_action_button(self) -> &'static str {
+        self.choose("重做 (Ctrl+Y)", "Redo (Ctrl+Y)")
+    }
+
+    pub fn undo_operation_name(
+        self,
+        kind: Option<crate::domain::file_operations::UndoSourceKind>,
+    ) -> &'static str {
+        use crate::domain::file_operations::UndoSourceKind;
+        match kind {
+            Some(UndoSourceKind::CreateFolder) => {
+                self.choose("撤销新建文件夹", "Undo create folder")
+            }
+            Some(UndoSourceKind::Rename) => self.choose("撤销重命名", "Undo rename"),
+            Some(UndoSourceKind::Copy) => self.choose("撤销复制", "Undo copy"),
+            Some(UndoSourceKind::Move) => self.choose("撤销移动", "Undo move"),
+            Some(UndoSourceKind::RecycleDelete) => self.choose("撤销删除", "Undo delete"),
+            None => self.choose("撤销", "Undo"),
+        }
+    }
+
+    pub fn redo_operation_name(
+        self,
+        kind: Option<crate::domain::file_operations::UndoSourceKind>,
+    ) -> &'static str {
+        use crate::domain::file_operations::UndoSourceKind;
+        match kind {
+            Some(UndoSourceKind::CreateFolder) => {
+                self.choose("重做新建文件夹", "Redo create folder")
+            }
+            Some(UndoSourceKind::Rename) => self.choose("重做重命名", "Redo rename"),
+            Some(UndoSourceKind::Copy) => self.choose("重做复制", "Redo copy"),
+            Some(UndoSourceKind::Move) => self.choose("重做移动", "Redo move"),
+            Some(UndoSourceKind::RecycleDelete) => self.choose("重做删除", "Redo delete"),
+            None => self.choose("重做", "Redo"),
+        }
+    }
+
+    pub fn open_clipboard_path(self) -> &'static str {
+        self.choose("前往剪贴板路径", "Go to copied path")
+    }
+
+    pub fn pasted_image_stem(self) -> &'static str {
+        self.choose("粘贴的图片", "Pasted image")
+    }
+
+    pub fn pasted_text_stem(self) -> &'static str {
+        self.choose("粘贴的文本", "Pasted text")
+    }
+
+    pub fn smart_pasted_file(self, name: &str) -> String {
+        match self.language {
+            Language::Chinese => format!("已粘贴为 {name}"),
+            Language::English => format!("Pasted as {name}"),
+        }
+    }
+
+    pub fn smart_paste_jumped(self, path: &str) -> String {
+        match self.language {
+            Language::Chinese => format!("已跳转到剪贴板路径：{path}"),
+            Language::English => format!("Jumped to copied path: {path}"),
+        }
+    }
+
+    pub fn drop_intent_label(self, effect: &str, target_name: Option<&str>) -> String {
+        let target = target_name.filter(|name| !name.is_empty());
+        match (self.language, effect, target) {
+            (Language::Chinese, "move", Some(name)) => format!("移动至 {name}"),
+            (Language::Chinese, "move", None) => "移动到此处".to_owned(),
+            (Language::Chinese, "copy", Some(name)) => format!("复制至 {name}"),
+            (Language::Chinese, "copy", None) => "复制到此处".to_owned(),
+            (Language::Chinese, "link", Some(name)) => format!("创建快捷方式至 {name}"),
+            (Language::Chinese, "link", None) => "在此处创建快捷方式".to_owned(),
+            (Language::English, "move", Some(name)) => format!("Move to {name}"),
+            (Language::English, "move", None) => "Move here".to_owned(),
+            (Language::English, "copy", Some(name)) => format!("Copy to {name}"),
+            (Language::English, "copy", None) => "Copy here".to_owned(),
+            (Language::English, "link", Some(name)) => format!("Create shortcut in {name}"),
+            (Language::English, "link", None) => "Create shortcut here".to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn operation_origin(self, window_number: Option<usize>, tab_title: &str) -> String {
+        match (self.language, window_number) {
+            (Language::Chinese, Some(n)) if !tab_title.is_empty() => {
+                format!("窗口 {n} · {tab_title}")
+            }
+            (Language::English, Some(n)) if !tab_title.is_empty() => {
+                format!("Window {n} · {tab_title}")
+            }
+            (Language::Chinese, Some(n)) => format!("窗口 {n}"),
+            (Language::English, Some(n)) => format!("Window {n}"),
+            (_, None) => tab_title.to_owned(),
+        }
+    }
+
     pub fn undo_busy(self) -> &'static str {
         self.choose(
             "文件操作进行中，暂时无法撤销",

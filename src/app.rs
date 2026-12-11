@@ -85,6 +85,7 @@ mod folder_size_sort_tests;
 mod icon_cache;
 #[cfg(test)]
 mod issue_172_tests;
+mod keyboard_nav;
 #[cfg(test)]
 mod large_directory_tests;
 #[path = "library_loading.rs"]
@@ -105,6 +106,7 @@ mod rename_updates;
 mod scrollbar_tests;
 #[cfg(test)]
 mod selection_scale_tests;
+mod smart_paste;
 mod system_accent;
 #[cfg(test)]
 mod tab_scroll_tests;
@@ -121,7 +123,8 @@ use callbacks::wire_callbacks;
 use directory_loading::{DirectoryEvent, DirectoryRequest, spawn_directory_workers};
 use file_operation_coordinator::{
     OperationCompletion, enqueue_operation, finish_file_operation, mark_operation_running_if_ready,
-    prepare_retry, register_operation_directories, release_operation_directories, request_undo,
+    prepare_retry, register_operation_directories, release_operation_directories, request_redo,
+    request_undo,
 };
 use file_operation_worker::{
     FileOperationEvent, FileOperationRequest, cleanup_record_root, spawn_file_operation_worker,
@@ -1799,6 +1802,9 @@ struct AppState {
     pending_imported_network_location_remove: Option<NetworkLocation>,
     exit_after_cancel: bool,
     clipboard_has_files: bool,
+    clipboard_has_smart_paste: bool,
+    clipboard_path_target: Option<PathBuf>,
+    active_redo_operation: Option<OperationId>,
     cut_paths: Vec<PathBuf>,
     webdav_clipboard: Option<WebDavClipboard>,
     clipboard_sequence: Option<u32>,
@@ -2026,6 +2032,9 @@ impl AppState {
             pending_imported_network_location_remove: None,
             exit_after_cancel: false,
             clipboard_has_files: false,
+            clipboard_has_smart_paste: false,
+            clipboard_path_target: None,
+            active_redo_operation: None,
             cut_paths: Vec::new(),
             webdav_clipboard: None,
             clipboard_sequence: None,
@@ -3104,6 +3113,7 @@ enum ClipboardRequest {
     ReadPaste {
         origin_tab: TabId,
         target: PathBuf,
+        language: Language,
     },
     ReadWebDavPaste {
         origin_tab: TabId,
@@ -3123,6 +3133,15 @@ enum ClipboardEvent {
         origin_tab: TabId,
         result: Result<Option<(FileOperationKind, Vec<OperationItem>)>, String>,
     },
+    SmartPastedFile {
+        origin_tab: TabId,
+        directory: PathBuf,
+        created_path: PathBuf,
+    },
+    SmartPasteJump {
+        origin_tab: TabId,
+        directory: PathBuf,
+    },
     WebDavPaste {
         origin_tab: TabId,
         target: crate::domain::WebDavPlace,
@@ -3131,6 +3150,8 @@ enum ClipboardEvent {
     Changed {
         sequence: u32,
         result: Result<Option<platform::windows::clipboard::ClipboardFileList>, String>,
+        has_smart_paste: bool,
+        path_target: Option<PathBuf>,
     },
 }
 
@@ -5893,7 +5914,15 @@ fn request_clipboard_paste(
     });
     match route {
         Some(PasteRoute::Local(origin_tab, target)) => {
-            let _ = sender.send(ClipboardRequest::ReadPaste { origin_tab, target });
+            let language = state
+                .lock()
+                .map(|app| app.language)
+                .unwrap_or(Language::Chinese);
+            let _ = sender.send(ClipboardRequest::ReadPaste {
+                origin_tab,
+                target,
+                language,
+            });
         }
         Some(PasteRoute::WebDavInternal(origin_tab, place, sources, is_move)) => {
             webdav_ui::start_copy_or_move(
@@ -6339,6 +6368,10 @@ const CMD_PALETTE_NAVIGATE_FORWARD: i32 = 306;
 const CMD_PALETTE_FOCUS_SEARCH: i32 = 307;
 const CMD_PALETTE_EXIT_SEARCH: i32 = 308;
 const CMD_PALETTE_IN_PAGE_FILTER: i32 = 321;
+const CMD_PALETTE_REDO: i32 = 322;
+const CMD_PALETTE_OPEN_CLIPBOARD_PATH: i32 = 323;
+const CMD_CONTEXT_UNDO: i32 = 324;
+const CMD_CONTEXT_REDO: i32 = 325;
 const CMD_PALETTE_OPEN_SETTINGS: i32 = 309;
 const CMD_PALETTE_TOGGLE_HIDDEN: i32 = 310;
 const CMD_PALETTE_THEME_SYSTEM: i32 = 311;
@@ -7769,10 +7802,28 @@ fn command_palette_rows(app: &AppState, can_paste: bool) -> Vec<ContextCommandRo
         ),
         palette_row(
             CMD_PALETTE_UNDO,
-            zh("撤销上一步文件操作", "Undo last file operation"),
+            Texts::new(language).undo_operation_name(app.undo_history.latest_kind()),
             "撤销 undo",
             "Ctrl+Z",
             app.undo_history.can_undo(),
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_REDO,
+            Texts::new(language).redo_operation_name(app.undo_history.latest_redo_kind()),
+            "重做 redo",
+            "Ctrl+Y",
+            app.undo_history.can_redo(),
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_OPEN_CLIPBOARD_PATH,
+            Texts::new(language).open_clipboard_path(),
+            "前往剪贴板路径 跳转 粘贴路径 go to copied path clipboard",
+            "",
+            app.clipboard_path_target.is_some(),
             false,
             false,
         ),
@@ -8227,6 +8278,42 @@ fn built_in_context_rows(
             ),
             quick_menu_separator(),
         ]);
+        if app.undo_history.can_undo() {
+            rows.push(with_hint(
+                quick_menu_row(
+                    CMD_CONTEXT_UNDO,
+                    0,
+                    Texts::new(language).undo_operation_name(app.undo_history.latest_kind()),
+                    true,
+                    false,
+                    false,
+                ),
+                "Ctrl+Z",
+            ));
+        }
+        if app.undo_history.can_redo() {
+            rows.push(with_hint(
+                quick_menu_row(
+                    CMD_CONTEXT_REDO,
+                    0,
+                    Texts::new(language).redo_operation_name(app.undo_history.latest_redo_kind()),
+                    true,
+                    false,
+                    false,
+                ),
+                "Ctrl+Y",
+            ));
+        }
+        if app.clipboard_path_target.is_some() {
+            rows.push(quick_menu_row(
+                CMD_PALETTE_OPEN_CLIPBOARD_PATH,
+                0,
+                Texts::new(language).open_clipboard_path(),
+                true,
+                false,
+                false,
+            ));
+        }
         let view_labels = [
             (ViewMode::ExtraLargeIcons, "超大图标", "Extra large icons"),
             (ViewMode::LargeIcons, "大图标", "Large icons"),
@@ -8431,7 +8518,11 @@ fn project_context_menu(
     }
     let (built_in_rows, built_in_submenus, language) = {
         let app = state.lock().expect("app state mutex is not poisoned");
-        let (rows, submenus) = built_in_context_rows(&app, app.clipboard_has_files, background);
+        let (rows, submenus) = built_in_context_rows(
+            &app,
+            app.clipboard_has_files || app.clipboard_has_smart_paste,
+            background,
+        );
         (rows, submenus, app.language)
     };
     let key = quick_menu_key(state, background).map(|(key, _)| key);
@@ -12016,6 +12107,15 @@ fn wire_mouse_navigation(
                 && !ui.get_active_is_settings()
                 && !ui.get_address_editing()
                 && !ui.get_rename_editing()
+                && ui.get_sidebar_keyboard_active()
+            {
+                ui.set_sidebar_keyboard_active(false);
+                return EventResult::PreventDefault;
+            }
+            if !cancelled
+                && !ui.get_active_is_settings()
+                && !ui.get_address_editing()
+                && !ui.get_rename_editing()
                 && ui.get_in_page_filter_active()
             {
                 ui.invoke_clear_in_page_filter();
@@ -12494,6 +12594,220 @@ fn wire_mouse_navigation(
                         }
                         true
                     }
+                    Key::Named(NamedKey::F6)
+                        if !control && !alt && !shift && !settings_active && !editing_address =>
+                    {
+                        if ui.get_sidebar_keyboard_active() {
+                            ui.set_sidebar_keyboard_active(false);
+                        } else if ui.get_window_width() >= 900.0 {
+                            let items = visible_sidebar_nav_items(&ui);
+                            if let Some((group, stable_id)) = items
+                                .iter()
+                                .find(|(_, id)| id == ui.get_active_sidebar_id().as_str())
+                                .cloned()
+                                .or_else(|| items.first().cloned())
+                            {
+                                ui.set_sidebar_keyboard_active(true);
+                                ui.set_sidebar_keyboard_group(group);
+                                ui.set_sidebar_keyboard_stable_id(stable_id.into());
+                            }
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowUp)
+                        if settings_active && !control && !alt && !shift =>
+                    {
+                        let next = keyboard_nav::next_settings_section(
+                            ui.get_settings_section(),
+                            -1,
+                            ui.get_debug_tools_enabled(),
+                        );
+                        ui.set_settings_section(next);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowDown)
+                        if settings_active && !control && !alt && !shift =>
+                    {
+                        let next = keyboard_nav::next_settings_section(
+                            ui.get_settings_section(),
+                            1,
+                            ui.get_debug_tools_enabled(),
+                        );
+                        ui.set_settings_section(next);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowUp)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        let items = visible_sidebar_nav_items(&ui);
+                        if let Some((group, id)) = keyboard_nav::next_sidebar_item(
+                            &items,
+                            ui.get_sidebar_keyboard_stable_id().as_str(),
+                            -1,
+                        ) {
+                            ui.set_sidebar_keyboard_group(group);
+                            ui.set_sidebar_keyboard_stable_id(id.into());
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowDown)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        let items = visible_sidebar_nav_items(&ui);
+                        if let Some((group, id)) = keyboard_nav::next_sidebar_item(
+                            &items,
+                            ui.get_sidebar_keyboard_stable_id().as_str(),
+                            1,
+                        ) {
+                            ui.set_sidebar_keyboard_group(group);
+                            ui.set_sidebar_keyboard_stable_id(id.into());
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowLeft)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        match ui.get_sidebar_keyboard_group() {
+                            0 => ui.set_quick_access_expanded(false),
+                            1 => ui.set_drives_expanded(false),
+                            2 => ui.set_network_locations_expanded(false),
+                            3 => ui.set_network_expanded(false),
+                            4 => ui.set_libraries_expanded(false),
+                            _ => {}
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowRight)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        let expanded = match ui.get_sidebar_keyboard_group() {
+                            0 => {
+                                let was = ui.get_quick_access_expanded();
+                                ui.set_quick_access_expanded(true);
+                                was
+                            }
+                            1 => {
+                                let was = ui.get_drives_expanded();
+                                ui.set_drives_expanded(true);
+                                was
+                            }
+                            2 => {
+                                let was = ui.get_network_locations_expanded();
+                                ui.set_network_locations_expanded(true);
+                                was
+                            }
+                            3 => {
+                                let was = ui.get_network_expanded();
+                                ui.set_network_expanded(true);
+                                was
+                            }
+                            4 => {
+                                let was = ui.get_libraries_expanded();
+                                ui.set_libraries_expanded(true);
+                                was
+                            }
+                            _ => true,
+                        };
+                        if expanded {
+                            ui.set_sidebar_keyboard_active(false);
+                        }
+                        true
+                    }
+                    Key::Named(NamedKey::Enter)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        activate_sidebar_keyboard_item(&ui);
+                        ui.set_sidebar_keyboard_active(false);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowLeft)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_active_is_home()
+                            && !ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        move_home_keyboard_selection(&ui, -1, 0);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowRight)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_active_is_home()
+                            && !ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        move_home_keyboard_selection(&ui, 1, 0);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowUp)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_active_is_home()
+                            && !ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        move_home_keyboard_selection(&ui, 0, -1);
+                        true
+                    }
+                    Key::Named(NamedKey::ArrowDown)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_active_is_home()
+                            && !ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        move_home_keyboard_selection(&ui, 0, 1);
+                        true
+                    }
+                    Key::Named(NamedKey::Enter)
+                        if !settings_active
+                            && !editing_address
+                            && ui.get_active_is_home()
+                            && !ui.get_sidebar_keyboard_active()
+                            && !control
+                            && !alt
+                            && !shift =>
+                    {
+                        let selected = ui.get_home_selected_id();
+                        if !selected.is_empty() {
+                            ui.invoke_navigate_home_item(selected);
+                        }
+                        true
+                    }
                     _ if control
                         && !alt
                         && !shift
@@ -12508,6 +12822,26 @@ fn wire_mouse_navigation(
                             .map(|app| app.active_window_state().active_tab);
                         if let Some(origin_tab) = origin_tab {
                             request_undo(&shared_state, &senders.operation, origin_tab);
+                        }
+                        true
+                    }
+                    _ if control
+                        && !alt
+                        && !settings_active
+                        && !editing_address
+                        && ui.get_file_list_keyboard_target()
+                        && ((!shift
+                            && character.is_some_and(|value| value.eq_ignore_ascii_case("y")))
+                            || (shift
+                                && character
+                                    .is_some_and(|value| value.eq_ignore_ascii_case("z")))) =>
+                    {
+                        let origin_tab = state
+                            .lock()
+                            .ok()
+                            .map(|app| app.active_window_state().active_tab);
+                        if let Some(origin_tab) = origin_tab {
+                            request_redo(&shared_state, &senders.operation, origin_tab);
                         }
                         true
                     }
@@ -13161,6 +13495,13 @@ fn wire_native_drag_drop(
                         })
                         .unwrap_or(-1);
                     ui.set_drop_hover_entry_id(hovered);
+                    let language = state_for_target
+                        .lock()
+                        .map(|app| app.language)
+                        .unwrap_or(Language::Chinese);
+                    let (intent_kind, intent_label) = format_drag_hover_intent(language, &drag);
+                    ui.set_drop_intent_kind(intent_kind);
+                    ui.set_drop_intent_label(intent_label.into());
                     auto_scroll_drag_edge(&ui, &drag);
                 }
             }
@@ -14093,6 +14434,149 @@ fn slot_tab_target(tab_order: &[TabId], active_tab: TabId, slot: i32) -> Option<
     (target != active_tab).then_some(target)
 }
 
+fn visible_sidebar_nav_items(ui: &AppWindow) -> Vec<(i32, String)> {
+    let model = ui.get_sidebar_items();
+    let mut items = Vec::new();
+    for group in [0, 4, 1, 2, 3] {
+        let visible = match group {
+            0 => ui.get_quick_access_visible() && ui.get_quick_access_expanded(),
+            4 => ui.get_libraries_visible() && ui.get_libraries_expanded(),
+            1 => ui.get_drives_visible() && ui.get_drives_expanded(),
+            2 => ui.get_network_locations_visible() && ui.get_network_locations_expanded(),
+            3 => ui.get_network_visible() && ui.get_network_expanded(),
+            _ => false,
+        };
+        if !visible {
+            continue;
+        }
+        for row in model.iter() {
+            if row.group_kind == group && !row.stable_id.is_empty() {
+                items.push((row.group_kind, row.stable_id.to_string()));
+            }
+        }
+    }
+    items
+}
+
+fn activate_sidebar_keyboard_item(ui: &AppWindow) {
+    let group = ui.get_sidebar_keyboard_group();
+    let stable_id = ui.get_sidebar_keyboard_stable_id();
+    if stable_id.is_empty() {
+        return;
+    }
+    let model = ui.get_sidebar_items();
+    let Some(row) = model
+        .iter()
+        .find(|row| row.group_kind == group && row.stable_id == stable_id)
+    else {
+        return;
+    };
+    match group {
+        0 | 1 => ui.invoke_navigate_sidebar(row.index),
+        4 => ui.invoke_navigate_library(row.stable_id),
+        2 | 3 => ui.invoke_navigate_network_location(row.stable_id),
+        _ => {}
+    }
+}
+
+fn move_home_keyboard_selection(ui: &AppWindow, dx: i32, dy: i32) {
+    let collect = |rows: ModelRc<HomeCardRow>, expanded: bool| -> Vec<String> {
+        if !expanded {
+            return Vec::new();
+        }
+        rows.iter()
+            .flat_map(|row| {
+                row.entries
+                    .iter()
+                    .map(|item| item.stable_id.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let sections = vec![
+        collect(
+            ui.get_home_quick_access_items(),
+            ui.get_home_quick_access_expanded(),
+        ),
+        collect(ui.get_home_drive_items(), ui.get_home_drives_expanded()),
+        collect(
+            ui.get_home_network_locations_items(),
+            ui.get_home_network_locations_expanded(),
+        ),
+    ];
+    let columns = ui.get_home_column_count().max(1) as usize;
+    let current = ui.get_home_selected_id();
+    if let Some(next) =
+        keyboard_nav::next_home_card_id(&sections, columns, current.as_str(), dx, dy)
+    {
+        ui.set_home_selected_id(next.clone().into());
+        ui.invoke_select_home_item(next.into());
+    }
+}
+
+fn format_drag_hover_intent(
+    language: Language,
+    drag: &platform::windows::drag_drop::DragDropState,
+) -> (i32, String) {
+    use platform::windows::drag_drop::DragDropLifecycle;
+    if drag.lifecycle != DragDropLifecycle::Dragging {
+        return (0, String::new());
+    }
+    let kind = match drag.negotiated_effect {
+        "move" => 1,
+        "copy" => 2,
+        "link" => 3,
+        _ => return (0, String::new()),
+    };
+    let target_name = drag.target.as_deref().and_then(|raw| {
+        if let Some(rest) = raw.strip_prefix("webdav:") {
+            let path = rest.split_once(':').map_or(rest, |(_, p)| p);
+            path.rsplit('/')
+                .find(|seg| !seg.is_empty())
+                .map(str::to_owned)
+        } else {
+            Path::new(raw)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+        }
+    });
+    (
+        kind,
+        Texts::new(language).drop_intent_label(drag.negotiated_effect, target_name.as_deref()),
+    )
+}
+
+fn operation_origin_label(app: &AppState, origin_tab: Option<TabId>) -> String {
+    let Some(tab_id) = origin_tab else {
+        return String::new();
+    };
+    let mut window_ids = app.windows.keys().copied().collect::<Vec<_>>();
+    window_ids.sort_by_key(|id| id.0);
+    let multi_window = window_ids.len() > 1;
+    for (idx, window_id) in window_ids.into_iter().enumerate() {
+        let Some(window) = app.windows.get(&window_id) else {
+            continue;
+        };
+        if let Some(tab) = window.tabs.get(&tab_id) {
+            let tab_title = tab
+                .visible_location()
+                .map(|loc| match loc {
+                    NavigationLocation::Directory(path) => path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| navigation_display_name(loc, app.language)),
+                    _ => navigation_display_name(loc, app.language),
+                })
+                .unwrap_or_default();
+            return Texts::new(app.language)
+                .operation_origin(multi_window.then_some(idx + 1), &tab_title);
+        }
+    }
+    String::new()
+}
+
 fn grid_focus_columns(view_mode: i32, grid_column_count: i32) -> i32 {
     if matches!(view_mode, 2..=6) {
         grid_column_count.max(1)
@@ -14110,6 +14594,7 @@ fn page_focus_step(viewport_height: f32, row_height: f32, columns: i32) -> i32 {
 enum ToastAction {
     None,
     Undo,
+    Redo,
     RestoreTab,
 }
 
@@ -15232,6 +15717,9 @@ fn debug_operation_row(language: Language, state: OperationState, index: i32) ->
         title: title.into(),
         status: status.into(),
         queue: queue.into(),
+        origin: Texts::new(language)
+            .operation_origin(Some(1), "Documents")
+            .into(),
         failure_summary: failure_summary.into(),
         accessible_label: accessible_label.into(),
         source_line: source_line.into(),
@@ -15469,61 +15957,163 @@ fn spawn_clipboard_worker() -> (
                     let _ = platform::windows::clipboard::write_text(&text);
                     continue;
                 }
-                ClipboardRequest::Changed(sequence) => ClipboardEvent::Changed {
-                    sequence: platform::windows::clipboard::sequence_number().max(sequence),
-                    result: platform::windows::clipboard::read_file_list()
-                        .map_err(|error| error.to_string()),
-                },
+                ClipboardRequest::Changed(sequence) => {
+                    let seq = platform::windows::clipboard::sequence_number().max(sequence);
+                    match platform::windows::clipboard::read_clipboard_probe() {
+                        Ok(probe) => {
+                            let path_target = probe.text_preview.as_deref().and_then(|text| {
+                                match smart_paste::classify_pasted_text(text) {
+                                    smart_paste::TextPasteIntent::PathCandidate(candidate) => {
+                                        smart_paste::resolve_existing_directory(&candidate)
+                                    }
+                                    smart_paste::TextPasteIntent::PlainText => None,
+                                }
+                            });
+                            let has_smart_paste = probe.has_image || probe.text_preview.is_some();
+                            ClipboardEvent::Changed {
+                                sequence: seq,
+                                result: Ok(probe.files),
+                                has_smart_paste,
+                                path_target,
+                            }
+                        }
+                        Err(error) => ClipboardEvent::Changed {
+                            sequence: seq,
+                            result: Err(error.to_string()),
+                            has_smart_paste: false,
+                            path_target: None,
+                        },
+                    }
+                }
                 ClipboardRequest::CancelCut { paths, sequence } => {
                     match platform::windows::clipboard::cancel_file_cut_if_current(sequence, &paths)
                     {
                         Ok((sequence, snapshot)) => ClipboardEvent::Changed {
                             sequence,
                             result: Ok(snapshot),
+                            has_smart_paste: false,
+                            path_target: None,
                         },
                         Err(error) => ClipboardEvent::Changed {
                             sequence: platform::windows::clipboard::sequence_number(),
                             result: Err(error.to_string()),
+                            has_smart_paste: false,
+                            path_target: None,
                         },
                     }
                 }
-                ClipboardRequest::ReadPaste { origin_tab, target } => ClipboardEvent::Paste {
+                ClipboardRequest::ReadPaste {
                     origin_tab,
-                    result: platform::windows::clipboard::read_file_list()
-                        .map(|clipboard| {
-                            clipboard.map(|clipboard| {
-                                let target =
-                                    platform::windows::network::network_drive_to_unc(&target)
-                                        .unwrap_or(target);
-                                let kind = match clipboard.operation {
-                                    platform::windows::clipboard::ClipboardOperation::Copy => {
-                                        FileOperationKind::Copy
-                                    }
-                                    platform::windows::clipboard::ClipboardOperation::Move => {
-                                        FileOperationKind::Move
-                                    }
-                                };
-                                let items = clipboard
-                                    .paths
-                                    .into_iter()
-                                    .filter_map(|source| {
-                                        let source =
-                                            platform::windows::network::network_drive_to_unc(
-                                                &source,
-                                            )
-                                            .unwrap_or(source);
-                                        source.file_name().map(|name| {
-                                            OperationItem::pending(
-                                                Some(source.clone()),
-                                                Some(target.join(name)),
-                                            )
-                                        })
-                                    })
-                                    .collect();
-                                (kind, items)
+                    target,
+                    language,
+                } => match platform::windows::clipboard::read_smart_paste() {
+                    Ok(Some(platform::windows::clipboard::ClipboardSmartPayload::Files(
+                        clipboard,
+                    ))) => {
+                        let target = platform::windows::network::network_drive_to_unc(&target)
+                            .unwrap_or(target);
+                        let kind = match clipboard.operation {
+                            platform::windows::clipboard::ClipboardOperation::Copy => {
+                                FileOperationKind::Copy
+                            }
+                            platform::windows::clipboard::ClipboardOperation::Move => {
+                                FileOperationKind::Move
+                            }
+                        };
+                        let items = clipboard
+                            .paths
+                            .into_iter()
+                            .filter_map(|source| {
+                                let source =
+                                    platform::windows::network::network_drive_to_unc(&source)
+                                        .unwrap_or(source);
+                                source.file_name().map(|name| {
+                                    OperationItem::pending(
+                                        Some(source.clone()),
+                                        Some(target.join(name)),
+                                    )
+                                })
                             })
-                        })
-                        .map_err(|error| error.to_string()),
+                            .collect();
+                        ClipboardEvent::Paste {
+                            origin_tab,
+                            result: Ok(Some((kind, items))),
+                        }
+                    }
+                    Ok(Some(platform::windows::clipboard::ClipboardSmartPayload::ImagePng(
+                        bytes,
+                    ))) => {
+                        let stem = Texts::new(language).pasted_image_stem();
+                        match smart_paste::write_pasted_file(&target, stem, "png", &bytes) {
+                            Ok(created_path) => ClipboardEvent::SmartPastedFile {
+                                origin_tab,
+                                directory: target,
+                                created_path,
+                            },
+                            Err(error) => ClipboardEvent::Paste {
+                                origin_tab,
+                                result: Err(error.to_string()),
+                            },
+                        }
+                    }
+                    Ok(Some(platform::windows::clipboard::ClipboardSmartPayload::ImageBmp(
+                        bytes,
+                    ))) => {
+                        let stem = Texts::new(language).pasted_image_stem();
+                        match smart_paste::write_pasted_file(&target, stem, "bmp", &bytes) {
+                            Ok(created_path) => ClipboardEvent::SmartPastedFile {
+                                origin_tab,
+                                directory: target,
+                                created_path,
+                            },
+                            Err(error) => ClipboardEvent::Paste {
+                                origin_tab,
+                                result: Err(error.to_string()),
+                            },
+                        }
+                    }
+                    Ok(Some(platform::windows::clipboard::ClipboardSmartPayload::Text(text))) => {
+                        match smart_paste::classify_pasted_text(&text) {
+                            smart_paste::TextPasteIntent::PathCandidate(candidate)
+                                if smart_paste::resolve_existing_directory(&candidate)
+                                    .is_some() =>
+                            {
+                                let directory =
+                                    smart_paste::resolve_existing_directory(&candidate).unwrap();
+                                ClipboardEvent::SmartPasteJump {
+                                    origin_tab,
+                                    directory,
+                                }
+                            }
+                            _ => {
+                                let stem = Texts::new(language).pasted_text_stem();
+                                match smart_paste::write_pasted_file(
+                                    &target,
+                                    stem,
+                                    "txt",
+                                    text.as_bytes(),
+                                ) {
+                                    Ok(created_path) => ClipboardEvent::SmartPastedFile {
+                                        origin_tab,
+                                        directory: target,
+                                        created_path,
+                                    },
+                                    Err(error) => ClipboardEvent::Paste {
+                                        origin_tab,
+                                        result: Err(error.to_string()),
+                                    },
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => ClipboardEvent::Paste {
+                        origin_tab,
+                        result: Ok(None),
+                    },
+                    Err(error) => ClipboardEvent::Paste {
+                        origin_tab,
+                        result: Err(error.to_string()),
+                    },
                 },
                 ClipboardRequest::ReadWebDavPaste { origin_tab, target } => {
                     ClipboardEvent::WebDavPaste {
@@ -16062,13 +16652,91 @@ fn start_clipboard_event_pump(
                             app.clipboard_sequence = Some(sequence);
                         }
                     }
+                    ClipboardEvent::SmartPastedFile {
+                        origin_tab,
+                        directory,
+                        created_path,
+                    } => {
+                        let name = created_path
+                            .file_name()
+                            .map(|value| value.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| display_path(&created_path));
+                        let notice = state.lock().ok().map(|mut app| {
+                            app.focus_after_refresh.insert(
+                                origin_tab,
+                                PendingFocus {
+                                    directory: directory.clone(),
+                                    request_id: None,
+                                    paths: vec![created_path.clone()],
+                                    action: PendingFocusAction::Select,
+                                },
+                            );
+                            Texts::new(app.language).smart_pasted_file(&name)
+                        });
+                        refresh_affected_tabs(
+                            &directory_sender,
+                            &network_directory_sender,
+                            &state,
+                            &[directory],
+                        );
+                        if let Some(notice) = notice {
+                            file_operation_coordinator::show_operation_notice(&state, notice);
+                        }
+                    }
+                    ClipboardEvent::SmartPasteJump {
+                        origin_tab,
+                        directory,
+                    } => {
+                        let target_window = state
+                            .lock()
+                            .ok()
+                            .and_then(|app| app.window_for_tab(origin_tab));
+                        if let Some(window_id) = target_window {
+                            let target_display = display_path(&directory);
+                            let notice = state.lock().ok().map(|app| {
+                                Texts::new(app.language).smart_paste_jumped(&target_display)
+                            });
+                            let workers = actions::ActionWorkers {
+                                directory: directory_sender.clone(),
+                                network_directory: network_directory_sender.clone(),
+                                operation: operation_sender.clone(),
+                            };
+                            let target = state.lock().ok().and_then(|app| {
+                                let tab = app.tab(origin_tab)?;
+                                Some(actions::ActionTarget {
+                                    window_id,
+                                    tab_id: origin_tab,
+                                    request_id: tab.latest_request(),
+                                })
+                            });
+                            if let Some(target) = target {
+                                let _ = actions::execute(
+                                    &state,
+                                    &workers,
+                                    actions::Action::OpenDirectory {
+                                        target,
+                                        path: directory,
+                                    },
+                                );
+                            }
+                            if let Some(notice) = notice {
+                                file_operation_coordinator::show_operation_notice(&state, notice);
+                            }
+                        }
+                    }
                     ClipboardEvent::Changed {
                         sequence,
                         result: Ok(snapshot),
+                        has_smart_paste,
+                        path_target,
                     } => {
                         let directories = state
                             .lock()
-                            .map(|mut app| apply_clipboard_snapshot(&mut app, sequence, snapshot))
+                            .map(|mut app| {
+                                app.clipboard_has_smart_paste = has_smart_paste;
+                                app.clipboard_path_target = path_target;
+                                apply_clipboard_snapshot(&mut app, sequence, snapshot)
+                            })
                             .unwrap_or_default();
                         if !directories.is_empty() {
                             refresh_affected_tabs(
@@ -21464,11 +22132,13 @@ fn operation_rows(app: &AppState) -> Vec<OperationRow> {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("，");
+            let origin = operation_origin_label(app, task.origin_tab);
             OperationRow {
                 id: task.id.0 as i32,
                 title: title.into(),
                 status: status.into(),
                 queue: queue.into(),
+                origin: origin.into(),
                 failure_summary: failure_summary.into(),
                 accessible_label: accessible_label.into(),
                 source_line: source_line.into(),

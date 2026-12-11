@@ -481,6 +481,7 @@ fn project_navigation(
         );
     let can_paste_directory = can_write_directory
         && (app.clipboard_has_files
+            || app.clipboard_has_smart_paste
             || tab
                 .visible_location()
                 .and_then(NavigationLocation::webdav_place)

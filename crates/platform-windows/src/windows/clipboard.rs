@@ -44,12 +44,28 @@ use windows::{
 };
 use windows_sys::Win32::Foundation::GlobalFree;
 
+const CF_DIB: u16 = 8;
 const CF_HDROP: u16 = 15;
 const CF_UNICODETEXT: u16 = 13;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 const CLIPBOARD_RETRIES: usize = 8;
 const LISTENER_CLASS: &str = "AsterFiles_Clipboard_Listener";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardSmartPayload {
+    Files(ClipboardFileList),
+    ImagePng(Vec<u8>),
+    ImageBmp(Vec<u8>),
+    Text(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardProbe {
+    pub files: Option<ClipboardFileList>,
+    pub has_image: bool,
+    pub text_preview: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardOperation {
@@ -365,9 +381,169 @@ pub fn read_file_list() -> io::Result<Option<ClipboardFileList>> {
     read_file_list_from_current()
 }
 
+pub fn read_smart_paste() -> io::Result<Option<ClipboardSmartPayload>> {
+    let _ole = OleApartment::initialize()?;
+    let data_object = retry_get_clipboard().map_err(windows_error)?;
+    if let Some(files) = read_file_list_from_object(&data_object)? {
+        return Ok(Some(ClipboardSmartPayload::Files(files)));
+    }
+    if let Ok(png_format) = png_clipboard_format()
+        && let Some(bytes) = read_hglobal_bytes(&data_object, png_format)
+        && !bytes.is_empty()
+    {
+        return Ok(Some(ClipboardSmartPayload::ImagePng(bytes)));
+    }
+    if let Some(dib) = read_hglobal_bytes(&data_object, CF_DIB)
+        && let Some(bmp) = dib_to_bmp(&dib)
+    {
+        return Ok(Some(ClipboardSmartPayload::ImageBmp(bmp)));
+    }
+    if let Some(text) = read_unicode_text_from_object(&data_object, None)
+        && !text.trim().is_empty()
+    {
+        return Ok(Some(ClipboardSmartPayload::Text(text)));
+    }
+    Ok(None)
+}
+
+pub fn read_clipboard_probe() -> io::Result<ClipboardProbe> {
+    let _ole = OleApartment::initialize()?;
+    let data_object = retry_get_clipboard().map_err(windows_error)?;
+    let files = read_file_list_from_object(&data_object)?;
+    if files.is_some() {
+        return Ok(ClipboardProbe {
+            files,
+            has_image: false,
+            text_preview: None,
+        });
+    }
+    let has_png = png_clipboard_format().is_ok_and(|fmt| {
+        let etc = format_etc(fmt);
+        // SAFETY: data_object is alive and etc is initialized for PNG format probe.
+        unsafe { data_object.QueryGetData(&etc) }.is_ok()
+    });
+    let dib_etc = format_etc(CF_DIB);
+    // SAFETY: data_object is alive and dib_etc is initialized for CF_DIB probe.
+    let has_dib = unsafe { data_object.QueryGetData(&dib_etc) }.is_ok();
+    let text_preview = read_unicode_text_from_object(&data_object, Some(512))
+        .filter(|value| !value.trim().is_empty());
+    Ok(ClipboardProbe {
+        files: None,
+        has_image: has_png || has_dib,
+        text_preview,
+    })
+}
+
+pub fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    if header_size < 40 || header_size > dib.len() {
+        return None;
+    }
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?);
+    let palette_entries = if clr_used > 0 {
+        clr_used as usize
+    } else if bit_count <= 8 {
+        1_usize << bit_count
+    } else {
+        0
+    };
+    // BI_BITFIELDS (3) with 40-byte BITMAPINFOHEADER stores 3 extra DWORD color masks right after header.
+    let bitfields_bytes = if header_size == 40 && compression == 3 {
+        12
+    } else {
+        0
+    };
+    let pixel_offset = 14_usize
+        .checked_add(header_size)?
+        .checked_add(bitfields_bytes)?
+        .checked_add(palette_entries.checked_mul(4)?)?;
+    let file_size = 14_usize.checked_add(dib.len())?;
+    let file_size_u32 = u32::try_from(file_size).ok()?;
+    let pixel_offset_u32 = u32::try_from(pixel_offset).ok()?;
+
+    let mut bmp = Vec::with_capacity(file_size);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size_u32.to_le_bytes());
+    bmp.extend_from_slice(&0_u32.to_le_bytes());
+    bmp.extend_from_slice(&pixel_offset_u32.to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Some(bmp)
+}
+
+fn png_clipboard_format() -> io::Result<u16> {
+    let name = "PNG\0".encode_utf16().collect::<Vec<_>>();
+    // SAFETY: name is NUL-terminated UTF-16 and lives through RegisterClipboardFormatW.
+    let format = unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) };
+    if format == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        u16::try_from(format).map_err(|_| io::Error::last_os_error())
+    }
+}
+
+fn read_hglobal_bytes(data_object: &IDataObject, format_id: u16) -> Option<Vec<u8>> {
+    let format = format_etc(format_id);
+    // SAFETY: data_object is alive and format is initialized for TYMED_HGLOBAL.
+    if unsafe { data_object.QueryGetData(&format) }.is_err() {
+        return None;
+    }
+    // SAFETY: data_object is alive and returned STGMEDIUM is guarded immediately.
+    let medium = unsafe { data_object.GetData(&format) }.ok()?;
+    let medium = StgMediumGuard::new(medium);
+    if medium.medium().tymed != TYMED_HGLOBAL.0 as u32 {
+        return None;
+    }
+    // SAFETY: tymed verified as TYMED_HGLOBAL; guard keeps allocation alive.
+    let handle = unsafe { medium.medium().u.hGlobal };
+    if handle.is_invalid() {
+        return None;
+    }
+    // SAFETY: handle is valid and owned by StgMediumGuard.
+    let size = unsafe { GlobalSize(handle) };
+    if size == 0 {
+        return None;
+    }
+    // SAFETY: handle is valid and size > 0; locked pointer stays valid until GlobalUnlock.
+    let ptr = unsafe { GlobalLock(handle) }.cast::<u8>();
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: ptr is non-null and valid for `size` bytes while locked.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec();
+    // SAFETY: balances successful GlobalLock above.
+    let _ = unsafe { GlobalUnlock(handle) };
+    Some(bytes)
+}
+
+fn read_unicode_text_from_object(
+    data_object: &IDataObject,
+    max_units: Option<usize>,
+) -> Option<String> {
+    let raw = read_hglobal_bytes(data_object, CF_UNICODETEXT)?;
+    let unit_count = raw.len() / 2;
+    let limit = max_units.map_or(unit_count, |cap| cap.min(unit_count));
+    let mut units = Vec::with_capacity(limit);
+    for chunk in raw.as_chunks::<2>().0.iter().take(limit) {
+        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+    }
+    Some(String::from_utf16_lossy(&units))
+}
+
 fn read_file_list_from_current() -> io::Result<Option<ClipboardFileList>> {
     let data_object = retry_get_clipboard().map_err(windows_error)?;
+    read_file_list_from_object(&data_object)
+}
 
+fn read_file_list_from_object(data_object: &IDataObject) -> io::Result<Option<ClipboardFileList>> {
     let drop_format = format_etc(CF_HDROP);
     // SAFETY: The OLE-owned data object is alive and drop_format is a fully initialized CF_HDROP request.
     if unsafe { data_object.QueryGetData(&drop_format) }.is_err() {
@@ -377,7 +553,7 @@ fn read_file_list_from_current() -> io::Result<Option<ClipboardFileList>> {
     let drop_medium = unsafe { data_object.GetData(&drop_format) }.map_err(windows_error)?;
     let drop_medium = StgMediumGuard::new(drop_medium);
     let paths = read_dropfiles(drop_medium.medium())?;
-    let operation = read_drop_effect(&data_object).unwrap_or(ClipboardOperation::Copy);
+    let operation = read_drop_effect(data_object).unwrap_or(ClipboardOperation::Copy);
     Ok(Some(ClipboardFileList { paths, operation }))
 }
 
@@ -721,5 +897,24 @@ mod tests {
         assert!(bytes.ends_with(&[0, 0]));
         assert_eq!(bytes.len() % 2, 0);
         assert!(supports_format(&format_etc(CF_UNICODETEXT), CF_UNICODETEXT));
+    }
+
+    #[test]
+    fn issue_208_dib_to_bmp_prepends_valid_file_header() {
+        let mut dib = vec![0_u8; 40 + 4];
+        dib[0..4].copy_from_slice(&40_u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&1_i32.to_le_bytes()); // biWidth
+        dib[8..12].copy_from_slice(&1_i32.to_le_bytes()); // biHeight
+        dib[12..14].copy_from_slice(&1_u16.to_le_bytes()); // biPlanes
+        dib[14..16].copy_from_slice(&32_u16.to_le_bytes()); // biBitCount
+        let bmp = dib_to_bmp(&dib).expect("valid 32bpp DIB converts to BMP");
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize,
+            14 + dib.len()
+        );
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+        assert_eq!(&bmp[14..], dib.as_slice());
+        assert!(dib_to_bmp(&[0_u8; 10]).is_none());
     }
 }

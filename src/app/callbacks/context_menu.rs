@@ -1718,9 +1718,26 @@ pub(super) fn build_command_invoker(
                     ui.invoke_open_operation_window();
                 }
             }
-            CMD_PALETTE_UNDO => {
+            CMD_PALETTE_UNDO | CMD_CONTEXT_UNDO => {
                 if let Some(ui) = weak.upgrade() {
                     ui.invoke_request_undo();
+                }
+            }
+            CMD_PALETTE_REDO | CMD_CONTEXT_REDO => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_request_redo();
+                }
+            }
+            CMD_PALETTE_OPEN_CLIPBOARD_PATH => {
+                let target_path = state_for_context_command
+                    .lock()
+                    .ok()
+                    .and_then(|app| app.clipboard_path_target.clone());
+                if let Some(path) = target_path
+                    && let Some(ui) = weak.upgrade()
+                {
+                    let display = display_path(&path);
+                    ui.invoke_navigate_path(display.into());
                 }
             }
             CMD_PALETTE_COPY_PATH => {

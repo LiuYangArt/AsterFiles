@@ -855,6 +855,7 @@ fn issue_206_empty_actions_address_hint_operation_details_sidebar_retry_and_sett
         title: "Copy 3 items".into(),
         status: "Running".into(),
         queue: "1 / 1".into(),
+        origin: "Window 1 · src".into(),
         failure_summary: "".into(),
         accessible_label: "Copy 3 items Running".into(),
         source_line: r"C:\src\video.mp4".into(),
@@ -970,4 +971,28 @@ fn issue_207_address_intent_completions_and_in_page_filter_bar_are_accessible() 
     assert_eq!(escalated_sub.get(), 2);
     assert_eq!(escalated_global.get(), 2);
     assert_eq!(cleared.get(), 2);
+}
+
+#[test]
+fn issue_208_drop_intent_badge_wraps_content_and_is_accessible() {
+    use crate::app::{AppWindow, UiTexts};
+    use crate::i18n::{Language, Texts};
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_drop_intent_kind(2);
+    ui.set_drop_intent_label("Copy to Photos".into());
+
+    let badge = by_id(&ui, "drop-intent-badge");
+    assert_eq!(badge.accessible_label().as_deref(), Some("Copy to Photos"));
+    assert!(
+        badge.size().width > 0.0 && badge.size().width < 320.0,
+        "drop intent badge should wrap its text, got width {}",
+        badge.size().width
+    );
 }

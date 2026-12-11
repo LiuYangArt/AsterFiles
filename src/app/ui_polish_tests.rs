@@ -1209,3 +1209,87 @@ fn issue_207_in_page_filter_and_address_intent_project_cleanly() {
     refresh_ui(&ui, &state);
     assert_eq!(ui.get_address_intent_kind(), 3);
 }
+
+#[test]
+fn issue_208_operation_origin_drop_intent_and_dynamic_undo_redo_palette_work() {
+    let root = PathBuf::from(r"C:\issue-208-origin");
+    let mut app = AppState::new_for_test(vec![root.clone()], 0, [0, 1, 2, 3]);
+    let tab_id = app.active_window_state().active_tab;
+
+    // Single-window task shows tab title; multi-window adds window number
+    let op_id = app.operations.submit(
+        OperationResource::Local,
+        FileOperationKind::Copy,
+        Some(tab_id),
+        vec![OperationItem::pending(
+            Some(root.join("a.txt")),
+            Some(root.join("b.txt")),
+        )],
+    );
+    let _ = app.operations.mark_running(op_id);
+    let rows = operation_rows(&app);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].origin.as_str(), "issue-208-origin");
+
+    // Multi-window origin includes window index
+    let second_window = WindowId(2);
+    let second_tab = TabId(99);
+    let win2 = WindowState {
+        tabs: HashMap::from([(
+            second_tab,
+            TabSession::new_at(
+                second_tab,
+                NavigationLocation::Directory(PathBuf::from(r"D:\Logs")),
+            ),
+        )]),
+        tab_order: vec![second_tab],
+        active_tab: second_tab,
+        closed_tabs: VecDeque::new(),
+        placement: session_store::WindowPlacement {
+            x: 100,
+            y: 100,
+            width: 1180,
+            height: 760,
+        },
+    };
+    app.windows.insert(second_window, win2);
+    let rows = operation_rows(&app);
+    assert_eq!(rows[0].origin.as_str(), "窗口 1 · issue-208-origin");
+
+    // Dynamic undo/redo + clipboard path jump appear in command palette
+    let rename_undo = UndoEntry {
+        source_kind: UndoSourceKind::Rename,
+        items: vec![UndoItem::MoveBack {
+            current: root.join("after.txt"),
+            original: root.join("before.txt"),
+            manifest: Vec::new(),
+            manifest_complete: true,
+        }],
+    };
+    app.undo_history.push(rename_undo);
+    app.clipboard_path_target = Some(root.clone());
+    app.language = Language::Chinese;
+    let palette = command_palette_rows(&app, true);
+    let undo_row = palette
+        .iter()
+        .find(|row| row.id == CMD_PALETTE_UNDO)
+        .unwrap();
+    assert!(undo_row.enabled);
+    assert_eq!(undo_row.label.as_str(), "撤销重命名");
+    let jump_row = palette
+        .iter()
+        .find(|row| row.id == CMD_PALETTE_OPEN_CLIPBOARD_PATH)
+        .unwrap();
+    assert!(jump_row.enabled);
+
+    // Drag hover intent formats move/copy/link cleanly
+    let drag = platform::windows::drag_drop::DragDropState {
+        lifecycle: platform::windows::drag_drop::DragDropLifecycle::Dragging,
+        negotiated_effect: "copy",
+        target: Some(r"C:\work\Photos".to_owned()),
+        ..Default::default()
+    };
+    let (kind, label) = format_drag_hover_intent(Language::Chinese, &drag);
+    assert_eq!(kind, 2);
+    assert_eq!(label, "复制至 Photos");
+}

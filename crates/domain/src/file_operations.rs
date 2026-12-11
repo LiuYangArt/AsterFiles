@@ -125,6 +125,60 @@ pub struct UndoEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedoEntry {
+    pub source_kind: UndoSourceKind,
+    pub kind: FileOperationKind,
+    pub items: Vec<OperationItem>,
+}
+
+impl RedoEntry {
+    pub fn derive_from_undo(entry: &UndoEntry) -> Option<Self> {
+        let kind = match entry.source_kind {
+            UndoSourceKind::CreateFolder => FileOperationKind::CreateFolder,
+            UndoSourceKind::Rename => FileOperationKind::Rename,
+            UndoSourceKind::Move => FileOperationKind::Move,
+            UndoSourceKind::RecycleDelete => FileOperationKind::RecycleDelete,
+            UndoSourceKind::Copy => return None,
+        };
+        let mut items = Vec::with_capacity(entry.items.len());
+        for item in &entry.items {
+            match (entry.source_kind, item) {
+                (UndoSourceKind::CreateFolder, UndoItem::RemoveEmptyDirectory { path, .. }) => {
+                    items.push(OperationItem::pending(None, Some(path.clone())));
+                }
+                (
+                    UndoSourceKind::Rename | UndoSourceKind::Move,
+                    UndoItem::MoveBack {
+                        current, original, ..
+                    }
+                    | UndoItem::MoveBackQuarantined {
+                        current, original, ..
+                    },
+                ) => {
+                    items.push(OperationItem::pending(
+                        Some(original.clone()),
+                        Some(current.clone()),
+                    ));
+                }
+                (
+                    UndoSourceKind::RecycleDelete,
+                    UndoItem::RestoreRecycled { original, .. }
+                    | UndoItem::FinalizeRestore { original, .. },
+                ) => {
+                    items.push(OperationItem::pending(Some(original.clone()), None));
+                }
+                _ => return None,
+            }
+        }
+        (!items.is_empty()).then_some(Self {
+            source_kind: entry.source_kind,
+            kind,
+            items,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoBeginError {
     Empty,
     Busy,
@@ -132,8 +186,10 @@ pub enum UndoBeginError {
 
 #[derive(Debug, Default)]
 pub struct UndoHistory {
-    entries: VecDeque<UndoEntry>,
-    in_progress: Option<UndoEntry>,
+    entries: VecDeque<(UndoEntry, Option<RedoEntry>)>,
+    in_progress: Option<(UndoEntry, Option<RedoEntry>)>,
+    redo_entries: VecDeque<RedoEntry>,
+    in_progress_redo: Option<RedoEntry>,
     last_failure: Option<String>,
 }
 
@@ -141,12 +197,8 @@ impl UndoHistory {
     pub const MAX_ENTRIES: usize = 32;
     pub const MAX_SNAPSHOT_ITEMS: usize = 100_000;
 
-    pub fn can_undo(&self) -> bool {
-        !self.entries.is_empty() && self.in_progress.is_none()
-    }
-
-    pub fn push(&mut self, entry: UndoEntry) {
-        let snapshot_items = entry
+    fn snapshot_count(entry: &UndoEntry) -> usize {
+        entry
             .items
             .iter()
             .map(|item| match item {
@@ -158,27 +210,25 @@ impl UndoHistory {
                 | UndoItem::RestoreRecycled { .. }
                 | UndoItem::FinalizeRestore { .. } => 1,
             })
-            .sum::<usize>();
+            .sum()
+    }
+
+    fn push_internal(&mut self, entry: UndoEntry, redo: Option<RedoEntry>, clear_redo: bool) {
+        let snapshot_items = Self::snapshot_count(&entry);
         if entry.items.is_empty() || snapshot_items > Self::MAX_SNAPSHOT_ITEMS {
             return;
         }
-        self.entries.push_back(entry);
+        if clear_redo {
+            self.redo_entries.clear();
+        }
+        self.entries.push_back((entry, redo));
         while self.entries.len() > Self::MAX_ENTRIES {
             self.entries.pop_front();
         }
         while self
             .entries
             .iter()
-            .flat_map(|entry| &entry.items)
-            .map(|item| match item {
-                UndoItem::RemoveCreated { manifest, .. }
-                | UndoItem::RemoveQuarantined { manifest, .. }
-                | UndoItem::MoveBack { manifest, .. }
-                | UndoItem::MoveBackQuarantined { manifest, .. } => manifest.len(),
-                UndoItem::RemoveEmptyDirectory { .. }
-                | UndoItem::RestoreRecycled { .. }
-                | UndoItem::FinalizeRestore { .. } => 1,
-            })
+            .map(|(entry, _)| Self::snapshot_count(entry))
             .sum::<usize>()
             > Self::MAX_SNAPSHOT_ITEMS
         {
@@ -187,43 +237,108 @@ impl UndoHistory {
         self.last_failure = None;
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.entries.is_empty() && self.in_progress.is_none() && self.in_progress_redo.is_none()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_entries.is_empty()
+            && self.in_progress.is_none()
+            && self.in_progress_redo.is_none()
+    }
+
+    pub fn push(&mut self, entry: UndoEntry) {
+        let redo = RedoEntry::derive_from_undo(&entry);
+        self.push_internal(entry, redo, true);
+    }
+
+    pub fn push_with_redo(&mut self, entry: UndoEntry, redo: Option<RedoEntry>) {
+        let redo = redo.or_else(|| RedoEntry::derive_from_undo(&entry));
+        self.push_internal(entry, redo, true);
+    }
+
     pub fn begin(&mut self, local_operation_busy: bool) -> Result<UndoEntry, UndoBeginError> {
-        if local_operation_busy || self.in_progress.is_some() {
+        if local_operation_busy || self.in_progress.is_some() || self.in_progress_redo.is_some() {
             return Err(UndoBeginError::Busy);
         }
-        let entry = self.entries.pop_back().ok_or(UndoBeginError::Empty)?;
-        self.in_progress = Some(entry.clone());
+        let (entry, redo) = self.entries.pop_back().ok_or(UndoBeginError::Empty)?;
+        self.in_progress = Some((entry.clone(), redo));
         self.last_failure = None;
         Ok(entry)
     }
 
     pub fn finish(&mut self, failed_items: Vec<UndoItem>, failure: Option<String>) {
-        let Some(mut entry) = self.in_progress.take() else {
+        let Some((mut entry, redo)) = self.in_progress.take() else {
             return;
         };
         if failed_items.is_empty() {
+            if let Some(redo) = redo {
+                self.redo_entries.push_back(redo);
+                while self.redo_entries.len() > Self::MAX_ENTRIES {
+                    self.redo_entries.pop_front();
+                }
+            }
             self.last_failure = None;
             return;
         }
         entry.items = failed_items;
-        self.entries.push_back(entry);
+        self.entries.push_back((entry, redo));
         self.last_failure = failure;
+    }
+
+    pub fn begin_redo(&mut self, local_operation_busy: bool) -> Result<RedoEntry, UndoBeginError> {
+        if local_operation_busy || self.in_progress.is_some() || self.in_progress_redo.is_some() {
+            return Err(UndoBeginError::Busy);
+        }
+        let entry = self.redo_entries.pop_back().ok_or(UndoBeginError::Empty)?;
+        self.in_progress_redo = Some(entry.clone());
+        self.last_failure = None;
+        Ok(entry)
+    }
+
+    pub fn finish_redo(
+        &mut self,
+        succeeded: bool,
+        undo_entry: Option<(UndoEntry, Option<RedoEntry>)>,
+        failure: Option<String>,
+    ) {
+        let Some(redo_entry) = self.in_progress_redo.take() else {
+            return;
+        };
+        if succeeded {
+            if let Some((entry, redo)) = undo_entry {
+                let redo = redo.or(Some(redo_entry));
+                self.push_internal(entry, redo, false);
+            }
+            self.last_failure = None;
+        } else {
+            self.redo_entries.push_back(redo_entry);
+            self.last_failure = failure;
+        }
     }
 
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
 
+    pub fn redo_count(&self) -> usize {
+        self.redo_entries.len()
+    }
+
     pub fn is_available(&self) -> bool {
-        !self.entries.is_empty() && self.in_progress.is_none()
+        self.can_undo()
     }
 
     pub fn in_progress(&self) -> bool {
-        self.in_progress.is_some()
+        self.in_progress.is_some() || self.in_progress_redo.is_some()
     }
 
     pub fn latest_kind(&self) -> Option<UndoSourceKind> {
-        self.entries.back().map(|entry| entry.source_kind)
+        self.entries.back().map(|(entry, _)| entry.source_kind)
+    }
+
+    pub fn latest_redo_kind(&self) -> Option<UndoSourceKind> {
+        self.redo_entries.back().map(|entry| entry.source_kind)
     }
 
     pub fn last_failure(&self) -> Option<&str> {
@@ -1211,6 +1326,76 @@ mod tests {
         history.finish(entry.items.clone(), Some("occupied".to_owned()));
         assert_eq!(history.entry_count(), 1);
         assert_eq!(history.begin(false).unwrap().items, entry.items);
+    }
+
+    #[test]
+    fn issue_208_undo_history_supports_redo_chain_failure_rollback_and_branch_clear() {
+        let mut history = UndoHistory::default();
+        let rename_undo = UndoEntry {
+            source_kind: UndoSourceKind::Rename,
+            items: vec![UndoItem::MoveBack {
+                current: PathBuf::from(r"C:\work\after.txt"),
+                original: PathBuf::from(r"C:\work\before.txt"),
+                manifest: vec![(PathBuf::from(r"C:\work\after.txt"), identity(1))],
+                manifest_complete: true,
+            }],
+        };
+        let mkdir_undo = UndoEntry {
+            source_kind: UndoSourceKind::CreateFolder,
+            items: vec![UndoItem::RemoveEmptyDirectory {
+                path: PathBuf::from(r"C:\work\NewFolder"),
+                identity: identity(2),
+                quarantined: false,
+            }],
+        };
+        history.push(rename_undo.clone());
+        history.push(mkdir_undo.clone());
+        assert!(!history.can_redo());
+
+        // Undo mkdir then undo rename -> redo stack has [mkdir, rename]
+        let _ = history.begin(false).unwrap();
+        history.finish(Vec::new(), None);
+        assert!(history.can_redo());
+        assert_eq!(
+            history.latest_redo_kind(),
+            Some(UndoSourceKind::CreateFolder)
+        );
+
+        let _ = history.begin(false).unwrap();
+        history.finish(Vec::new(), None);
+        assert_eq!(history.redo_count(), 2);
+        assert_eq!(history.latest_redo_kind(), Some(UndoSourceKind::Rename));
+
+        // Failed redo rolls back onto redo stack
+        let redo = history.begin_redo(false).unwrap();
+        assert_eq!(redo.kind, FileOperationKind::Rename);
+        assert!(history.in_progress());
+        history.finish_redo(false, None, Some("locked".to_owned()));
+        assert_eq!(history.redo_count(), 2);
+        assert_eq!(history.last_failure(), Some("locked"));
+
+        // Successful redo pushes back to undo stack WITHOUT clearing remaining redo entries
+        let redo = history.begin_redo(false).unwrap();
+        assert_eq!(
+            redo.items[0].source.as_deref(),
+            Some(Path::new(r"C:\work\before.txt"))
+        );
+        assert_eq!(
+            redo.items[0].destination.as_deref(),
+            Some(Path::new(r"C:\work\after.txt"))
+        );
+        history.finish_redo(true, Some((rename_undo, Some(redo))), None);
+        assert_eq!(history.entry_count(), 1);
+        assert_eq!(history.redo_count(), 1);
+        assert_eq!(
+            history.latest_redo_kind(),
+            Some(UndoSourceKind::CreateFolder)
+        );
+
+        // Pushing a fresh user operation clears the remaining redo branch
+        history.push(mkdir_undo);
+        assert_eq!(history.redo_count(), 0);
+        assert!(!history.can_redo());
     }
     #[test]
     fn issue_83_operation_manager_projects_undo_items() {

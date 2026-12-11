@@ -162,6 +162,7 @@ pub(super) fn transfer_rows(language: Language) -> Vec<super::OperationRow> {
                 title: job.kind.title(language).into(),
                 status: job.message.clone().into(),
                 queue: String::new().into(),
+                origin: String::new().into(),
                 failure_summary: if is_failure {
                     job.message.clone().into()
                 } else {

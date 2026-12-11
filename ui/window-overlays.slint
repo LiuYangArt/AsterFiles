@@ -77,6 +77,8 @@ export component WindowOverlays inherits Rectangle {
     in property <length> address-bar-bottom: 95px;
     in property <length> address-bar-width: 480px;
     callback pick-address-completion(int);
+    in property <int> drop-intent-kind: 0;
+    in property <string> drop-intent-label: "";
 
     private property <length> completion-popup-x: max(12px, min(root.address-bar-left, root.window-actual-width - self.completion-popup-width - 14px));
     private property <length> completion-popup-width: max(260px, min(root.address-bar-width, root.window-actual-width - 28px));
@@ -363,6 +365,34 @@ export component WindowOverlays inherits Rectangle {
                 accessible-action-default => { root.pick-address-completion(index); }
             }
         }
+    }
+
+    if root.drop-intent-label != "": Rectangle {
+        x: max(12px, (root.window-actual-width - self.width) / 2);
+        y: 108px;
+        width: min(root.window-actual-width - 24px, drop-intent-layout.preferred-width);
+        height: 30px;
+        z: 175;
+        border-radius: 15px;
+        border-width: 1px;
+        border-color: VisualStyle.accent;
+        background: VisualStyle.surface;
+        drop-intent-layout := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            Text {
+                text: root.drop-intent-label;
+                color: VisualStyle.accent;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        accessible-role: AccessibleRole.text;
+        accessible-id: "drop-intent-badge";
+        accessible-label: root.drop-intent-label;
     }
 
 }

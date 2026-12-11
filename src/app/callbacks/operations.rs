@@ -19,6 +19,17 @@ pub(super) fn wire_operations(
             request_undo(&state_for_undo, &sender_for_undo, origin_tab);
         }
     });
+    let state_for_redo = state.clone();
+    let sender_for_redo = operation_sender.clone();
+    ui.on_request_redo(move || {
+        let origin_tab = state_for_redo
+            .lock()
+            .ok()
+            .map(|app| app.active_window_state().active_tab);
+        if let Some(origin_tab) = origin_tab {
+            request_redo(&state_for_redo, &sender_for_redo, origin_tab);
+        }
+    });
 
     let state_for_copy = state.clone();
     let clipboard_for_copy = clipboard_sender.clone();
@@ -144,6 +155,7 @@ pub(super) fn wire_operations(
         if let Some(ui) = weak_for_toast.upgrade() {
             match action {
                 ToastAction::Undo => ui.invoke_request_undo(),
+                ToastAction::Redo => ui.invoke_request_redo(),
                 ToastAction::RestoreTab => ui.invoke_restore_tab(),
                 ToastAction::None => {}
             }
