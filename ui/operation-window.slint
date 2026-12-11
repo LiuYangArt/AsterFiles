@@ -31,6 +31,8 @@ export component OperationWindow inherits Window {
     in property <string> text-resume-operation: "继续";
     in property <string> text-pausing-operation: "正在暂停";
     in property <string> text-cancelling-operation: "正在取消";
+    in property <string> text-show-details: "Show details";
+    in property <string> text-hide-details: "Hide details";
 
     callback cancel-operation(int);
     callback set-operation-paused(int, bool);
@@ -68,20 +70,21 @@ export component OperationWindow inherits Window {
                 y: root.demo-mode ? 34px : 0px;
                 width: parent.width;
                 height: root.demo-mode ? parent.height - 34px : parent.height;
-                for operation[index] in root.operations: Rectangle {
-                    height: 230px;
+                for operation[index] in root.operations: card := Rectangle {
+                    private property <bool> expanded: false;
+                    height: self.expanded ? 222px : 154px;
                     background: VisualStyle.surface;
                     accessible-role: groupbox;
                     accessible-id: "operation/" + operation.id;
                     accessible-label: operation.accessible-label;
-                    Text { x: 20px; y: 8px; width: parent.width - 40px; height: 22px; text: operation.title; color: VisualStyle.text-primary; font-size: 14px; font-weight: operation.state == 2 ? 700 : 600; overflow: elide; vertical-alignment: center; }
-                    Text { x: 20px; y: 30px; width: parent.width - 40px; height: 18px; text: operation.status + (operation.queue != "" ? " · " + operation.queue : ""); color: VisualStyle.text-secondary; font-size: 12px; overflow: elide; vertical-alignment: center; }
-                    Text { x: 20px; y: 50px; width: parent.width - 40px; height: 18px; text: operation.source-line; color: VisualStyle.text-secondary; font-size: 11px; overflow: elide; vertical-alignment: center; }
-                    Text { x: 20px; y: 68px; width: parent.width - 40px; height: 18px; text: operation.destination-line; color: VisualStyle.text-secondary; font-size: 11px; overflow: elide; vertical-alignment: center; }
-                    Text { x: 20px; y: 86px; width: parent.width - 40px; height: 18px; text: operation.failure-summary != "" ? operation.failure-summary : operation.current-item-line; color: operation.failure-summary != "" ? VisualStyle.danger : VisualStyle.text-primary; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                    Text { x: 20px; y: 10px; width: parent.width - 40px; height: 22px; text: operation.title; color: VisualStyle.text-primary; font-size: 14px; font-weight: operation.state == 2 ? 700 : 600; overflow: elide; vertical-alignment: center; }
+                    Text { x: 20px; y: 32px; width: parent.width - 40px; height: 18px; text: operation.failure-summary != "" && !card.expanded ? operation.failure-summary : operation.status + (operation.queue != "" ? " · " + operation.queue : ""); color: operation.failure-summary != "" && !card.expanded ? VisualStyle.danger : VisualStyle.text-secondary; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                    if card.expanded: Text { x: 20px; y: 54px; width: parent.width - 40px; height: 18px; text: operation.source-line; color: VisualStyle.text-secondary; font-size: 11px; overflow: elide; vertical-alignment: center; }
+                    if card.expanded: Text { x: 20px; y: 72px; width: parent.width - 40px; height: 18px; text: operation.destination-line; color: VisualStyle.text-secondary; font-size: 11px; overflow: elide; vertical-alignment: center; }
+                    if card.expanded: Text { x: 20px; y: 90px; width: parent.width - 40px; height: 18px; text: operation.failure-summary != "" ? operation.failure-summary : operation.current-item-line; color: operation.failure-summary != "" ? VisualStyle.danger : VisualStyle.text-primary; font-size: 12px; overflow: elide; vertical-alignment: center; }
                     Rectangle {
                         x: 20px;
-                        y: 110px;
+                        y: card.expanded ? 114px : 58px;
                         width: parent.width - 40px;
                         height: 22px;
                         border-radius: 11px;
@@ -98,7 +101,7 @@ export component OperationWindow inherits Window {
                     }
                     HorizontalLayout {
                         x: 20px;
-                        y: 138px;
+                        y: card.expanded ? 142px : 86px;
                         width: parent.width - 40px;
                         height: 20px;
                         spacing: 20px;
@@ -107,9 +110,18 @@ export component OperationWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                         Text { text: operation.eta; color: VisualStyle.text-secondary; font-size: 11px; horizontal-alignment: right; vertical-alignment: center; }
                     }
+                    StandaloneActionButton {
+                        x: 20px;
+                        y: card.expanded ? 174px : 112px;
+                        width: 96px;
+                        height: 30px;
+                        accessible-id: "operation/" + operation.id + "/details";
+                        label: card.expanded ? root.text-hide-details : root.text-show-details;
+                        clicked => { card.expanded = !card.expanded; }
+                    }
                     HorizontalLayout {
                         x: parent.width - self.width - 20px;
-                        y: 178px;
+                        y: card.expanded ? 172px : 110px;
                         width: 176px;
                         height: 34px;
                         spacing: 8px;

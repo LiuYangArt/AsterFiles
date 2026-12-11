@@ -716,3 +716,175 @@ fn issue_205_context_badge_search_exit_and_selection_action_bar_are_accessible()
         "selection action bar must hide when disabled in settings"
     );
 }
+
+#[test]
+fn issue_206_empty_actions_address_hint_operation_details_sidebar_retry_and_settings_collapse_are_accessible()
+ {
+    use crate::app::{AppWindow, OperationRow, OperationWindow, UiTexts};
+    use crate::i18n::{Language, Texts};
+    use slint::{ModelRc, VecModel};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_active_is_home(false);
+    ui.set_active_is_settings(false);
+    ui.set_address_editing(false);
+    ui.set_can_write_directory(true);
+    ui.set_can_paste_directory(true);
+
+    // 1. Address bar Ctrl+L hint pill wraps its content and never stretches full-width
+    let hint = by_id(&ui, "address-search-hint");
+    assert_eq!(hint.accessible_label().as_deref(), Some("Search"));
+    assert!(
+        hint.size().width > 0.0 && hint.size().width < 200.0,
+        "address search hint pill should wrap its text, got width {}",
+        hint.size().width
+    );
+
+    // 2. Empty folder actions
+    ui.set_page_state(3);
+    let created = Rc::new(Cell::new(0));
+    let created_flag = created.clone();
+    ui.on_create_default_folder(move || created_flag.set(created_flag.get() + 1));
+    let pasted = Rc::new(Cell::new(0));
+    let pasted_flag = pasted.clone();
+    ui.on_paste_files(move || pasted_flag.set(pasted_flag.get() + 1));
+
+    by_id(&ui, "empty-create-folder").invoke_accessible_default_action();
+    by_id(&ui, "empty-paste").invoke_accessible_default_action();
+    assert_eq!(created.get(), 1);
+    assert_eq!(pasted.get(), 1);
+
+    // 3. No search results actions
+    ui.set_search_results_mode(true);
+    ui.set_search_depth_enabled(true);
+    ui.set_search_recursive(false);
+    ui.set_search_can_switch_global(true);
+
+    let expanded = Rc::new(Cell::new(0));
+    let expanded_flag = expanded.clone();
+    ui.on_expand_search_subfolders(move || expanded_flag.set(expanded_flag.get() + 1));
+    let switched_global = Rc::new(Cell::new(0));
+    let switched_global_flag = switched_global.clone();
+    ui.on_switch_search_global(move || switched_global_flag.set(switched_global_flag.get() + 1));
+    let cleared = Rc::new(Cell::new(0));
+    let cleared_flag = cleared.clone();
+    ui.on_exit_search(move || cleared_flag.set(cleared_flag.get() + 1));
+
+    by_id(&ui, "empty-expand-subfolders").invoke_accessible_default_action();
+    by_id(&ui, "empty-switch-global-search").invoke_accessible_default_action();
+    by_id(&ui, "empty-clear-search").invoke_accessible_default_action();
+    assert_eq!(expanded.get(), 1);
+    assert_eq!(switched_global.get(), 1);
+    assert_eq!(cleared.get(), 1);
+
+    // 4. Loading timeout cancel button
+    ui.set_page_state(1);
+    ui.set_loading_hint_visible(true);
+    ui.set_loading_cancel_visible(true);
+    let cancelled = Rc::new(Cell::new(0));
+    let cancelled_flag = cancelled.clone();
+    ui.on_cancel_loading(move || cancelled_flag.set(cancelled_flag.get() + 1));
+
+    by_id(&ui, "loading-cancel-button").invoke_accessible_default_action();
+    assert_eq!(cancelled.get(), 1);
+
+    // 5. Sidebar network discovery retry button
+    ui.set_network_visible(true);
+    ui.set_network_expanded(true);
+    ui.set_network_discovery_loading(false);
+    ui.set_network_discovery_error("Network discovery failed".into());
+    let retried_net = Rc::new(Cell::new(0));
+    let retried_net_flag = retried_net.clone();
+    ui.on_refresh_network(move || retried_net_flag.set(retried_net_flag.get() + 1));
+
+    let retry_btn = by_id(&ui, "sidebar-network-retry");
+    assert!(
+        retry_btn.size().width > 0.0 && retry_btn.size().width < 120.0,
+        "sidebar network retry button should wrap its label, got width {}",
+        retry_btn.size().width
+    );
+    retry_btn.invoke_accessible_default_action();
+    assert_eq!(retried_net.get(), 1);
+
+    // 6. Settings progressive disclosure toggles
+    ui.set_active_is_settings(true);
+    let win_e_toggle = by_id(&ui, "settings-win-e-toggle");
+    assert_eq!(
+        win_e_toggle.accessible_label().as_deref(),
+        Some("Show details")
+    );
+    win_e_toggle.invoke_accessible_default_action();
+    assert_eq!(
+        by_id(&ui, "settings-win-e-toggle")
+            .accessible_label()
+            .as_deref(),
+        Some("Hide details")
+    );
+
+    by_id(&ui, "settings-nav/2").invoke_accessible_default_action();
+    let everything_toggle = by_id(&ui, "settings-everything-help-toggle");
+    assert_eq!(
+        everything_toggle.accessible_label().as_deref(),
+        Some("Show details")
+    );
+    everything_toggle.invoke_accessible_default_action();
+    assert_eq!(
+        by_id(&ui, "settings-everything-help-toggle")
+            .accessible_label()
+            .as_deref(),
+        Some("Hide details")
+    );
+
+    // 7. Compact OperationWindow card toggles details cleanly
+    let op_ui = OperationWindow::new().unwrap();
+    op_ui
+        .window()
+        .set_size(slint::LogicalSize::new(580.0, 278.0));
+    op_ui.set_text_show_details("Show details".into());
+    op_ui.set_text_hide_details("Hide details".into());
+    op_ui.set_operations(ModelRc::new(VecModel::from(vec![OperationRow {
+        id: 1,
+        title: "Copy 3 items".into(),
+        status: "Running".into(),
+        queue: "1 / 1".into(),
+        failure_summary: "".into(),
+        accessible_label: "Copy 3 items Running".into(),
+        source_line: r"C:\src\video.mp4".into(),
+        destination_line: r"D:\dst\video.mp4".into(),
+        current_item_line: "video.mp4".into(),
+        percent: "45%".into(),
+        file_progress: "1 / 3".into(),
+        transferred: "120 MB / 260 MB".into(),
+        speed: "40 MB/s".into(),
+        eta: "3s left".into(),
+        progress: 0.45,
+        progress_known: true,
+        state: 2,
+        paused: false,
+        pause_pending: false,
+        cancel_pending: false,
+        can_pause: true,
+        can_cancel: true,
+        can_retry: false,
+    }])));
+    let details_btn = by_id(&op_ui, "operation/1/details");
+    assert_eq!(
+        details_btn.accessible_label().as_deref(),
+        Some("Show details")
+    );
+    details_btn.invoke_accessible_default_action();
+    assert_eq!(
+        by_id(&op_ui, "operation/1/details")
+            .accessible_label()
+            .as_deref(),
+        Some("Hide details")
+    );
+}

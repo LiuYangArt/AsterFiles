@@ -268,4 +268,25 @@ pub(super) fn wire_navigation(ui: &AppWindow, state: &WindowSessions, workers: &
             refresh_ui(&ui, &state_for_access);
         }
     });
+
+    let weak_for_cancel = ui.as_weak();
+    let state_for_cancel = state.clone();
+    ui.on_cancel_loading(move || {
+        if let Ok(mut app) = state_for_cancel.lock() {
+            let tab_id = app.active_window_state().active_tab;
+            if let Some(tab) = app.tab_mut(tab_id) {
+                if tab.page_source == PageSource::Search {
+                    tab.cancel_address_edit();
+                } else {
+                    tab.cancel_pending();
+                    if tab.load_state == LoadState::Loading {
+                        tab.load_state = LoadState::Cancelled;
+                    }
+                }
+            }
+        }
+        if let Some(ui) = weak_for_cancel.upgrade() {
+            refresh_ui(&ui, &state_for_cancel);
+        }
+    });
 }

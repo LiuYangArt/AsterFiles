@@ -187,6 +187,65 @@ pub(super) fn wire_search(ui: &AppWindow, state: &WindowSessions, workers: &Work
         }
     });
 
+    let weak_for_expand = ui.as_weak();
+    let state_for_expand = state.clone();
+    let everything_for_expand = everything_sender.clone();
+    ui.on_expand_search_subfolders(move || {
+        let target = state_for_expand.lock().ok().and_then(|mut app| {
+            let tab_id = app.active_window_state().active_tab;
+            let tab = app.active_window_state_mut().tabs.get_mut(&tab_id)?;
+            if tab.page_source != PageSource::Search
+                || !matches!(tab.search_scope, SearchScope::Directory(_))
+                || tab.search_depth == SearchDepth::Recursive
+            {
+                return None;
+            }
+            tab.search_depth = SearchDepth::Recursive;
+            Some((tab_id, tab.search_query.clone()))
+        });
+        if let Some((tab_id, query)) = target {
+            submit_search(
+                &everything_for_expand,
+                &state_for_expand,
+                weak_for_expand.upgrade().as_ref(),
+                tab_id,
+                query,
+            );
+            if let Some(ui) = weak_for_expand.upgrade() {
+                refresh_ui(&ui, &state_for_expand);
+            }
+        }
+    });
+
+    let weak_for_global = ui.as_weak();
+    let state_for_global = state.clone();
+    let everything_for_global = everything_sender.clone();
+    ui.on_switch_search_global(move || {
+        let target = state_for_global.lock().ok().and_then(|mut app| {
+            let tab_id = app.active_window_state().active_tab;
+            let tab = app.active_window_state_mut().tabs.get_mut(&tab_id)?;
+            if tab.page_source != PageSource::Search
+                || matches!(tab.search_scope, SearchScope::Global)
+            {
+                return None;
+            }
+            tab.search_scope = SearchScope::Global;
+            Some((tab_id, tab.search_query.clone()))
+        });
+        if let Some((tab_id, query)) = target {
+            submit_search(
+                &everything_for_global,
+                &state_for_global,
+                weak_for_global.upgrade().as_ref(),
+                tab_id,
+                query,
+            );
+            if let Some(ui) = weak_for_global.upgrade() {
+                refresh_ui(&ui, &state_for_global);
+            }
+        }
+    });
+
     let weak = ui.as_weak();
     let state_for_next_search_page = state.clone();
     let everything_for_next_search_page = everything_sender.clone();

@@ -461,6 +461,23 @@ fn project_navigation(
     ui.set_search_results_mode(tab.page_source == PageSource::Search);
     ui.set_search_depth_enabled(matches!(tab.search_scope, SearchScope::Directory(_)));
     ui.set_search_recursive(tab.search_depth == SearchDepth::Recursive);
+    ui.set_search_can_switch_global(
+        tab.page_source == PageSource::Search && !matches!(tab.search_scope, SearchScope::Global),
+    );
+    let can_write_directory = !active_is_settings
+        && tab.page_source != PageSource::Search
+        && matches!(
+            tab.visible_location(),
+            Some(NavigationLocation::Directory(_) | NavigationLocation::WebDav(_))
+        );
+    let can_paste_directory = can_write_directory
+        && (app.clipboard_has_files
+            || tab
+                .visible_location()
+                .and_then(NavigationLocation::webdav_place)
+                .is_some_and(|place| webdav_ui::can_paste_into_remote(app, place)));
+    ui.set_can_write_directory(can_write_directory);
+    ui.set_can_paste_directory(can_paste_directory);
 
     let network_permission = tab.load_state == LoadState::PermissionDenied
         && tab

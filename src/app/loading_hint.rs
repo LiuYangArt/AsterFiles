@@ -1,7 +1,9 @@
 use super::*;
 use slint::ComponentHandle;
 
+const LOCAL_LOADING_HINT_DELAY: Duration = Duration::from_millis(180);
 const NETWORK_LOADING_HINT_DELAY: Duration = Duration::from_millis(500);
+const LOADING_CANCEL_DELAY: Duration = Duration::from_millis(2500);
 
 fn is_network_directory(tab: &TabSession) -> bool {
     tab.page_source == PageSource::Directory
@@ -16,39 +18,64 @@ pub(super) fn project_page_state(
     projection_changed: bool,
     page_state: i32,
 ) {
-    let delayed = is_network_directory(tab);
-    if page_state != 1 || !delayed {
+    if page_state != 1 {
         ui.set_loading_hint_generation(ui.get_loading_hint_generation().wrapping_add(1));
-        ui.set_loading_hint_visible(page_state == 1);
+        ui.set_loading_hint_visible(false);
+        ui.set_loading_cancel_visible(false);
     } else if projection_changed || ui.get_page_state() != 1 {
         let generation = ui.get_loading_hint_generation().wrapping_add(1);
         ui.set_loading_hint_generation(generation);
         ui.set_loading_hint_visible(false);
-        let weak = ui.as_weak();
-        let state = state.clone();
+        ui.set_loading_cancel_visible(false);
+        let delay = if is_network_directory(tab) {
+            NETWORK_LOADING_HINT_DELAY
+        } else {
+            LOCAL_LOADING_HINT_DELAY
+        };
         let tab_id = tab.id;
         let request_id = tab.latest_request();
+        let is_still_waiting = move |state: &SharedSessions| {
+            state.lock().ok().is_some_and(|app| {
+                app.window(window_id).is_some_and(|window| {
+                    window.active_tab == tab_id
+                        && window.tabs.get(&tab_id).is_some_and(|tab| {
+                            tab.accepts(request_id)
+                                && ((tab.page_source == PageSource::Search
+                                    && tab.search_state == SearchState::Searching
+                                    && tab.entries.is_empty())
+                                    || (tab.page_source != PageSource::Search
+                                        && tab.load_state == LoadState::Loading
+                                        && tab.pending_entries().is_empty()))
+                        })
+                })
+            })
+        };
+        let weak_hint = ui.as_weak();
+        let state_hint = state.clone();
         // Delay only the hint; navigation and batches continue without waiting for this timer.
-        slint::Timer::single_shot(NETWORK_LOADING_HINT_DELAY, move || {
-            let Some(ui) = weak.upgrade() else {
+        slint::Timer::single_shot(delay, move || {
+            let Some(ui) = weak_hint.upgrade() else {
                 return;
             };
             if ui.get_loading_hint_generation() != generation || ui.get_page_state() != 1 {
                 return;
             }
-            let still_waiting = state.lock().ok().is_some_and(|app| {
-                app.window(window_id).is_some_and(|window| {
-                    window.active_tab == tab_id
-                        && window.tabs.get(&tab_id).is_some_and(|tab| {
-                            tab.accepts(request_id)
-                                && tab.load_state == LoadState::Loading
-                                && tab.pending_entries().is_empty()
-                                && is_network_directory(tab)
-                        })
-                })
-            });
-            if still_waiting {
+            if is_still_waiting(&state_hint) {
                 ui.set_loading_hint_visible(true);
+            }
+        });
+        let weak_cancel = ui.as_weak();
+        let state_cancel = state.clone();
+        slint::Timer::single_shot(LOADING_CANCEL_DELAY, move || {
+            let Some(ui) = weak_cancel.upgrade() else {
+                return;
+            };
+            if ui.get_loading_hint_generation() != generation || ui.get_page_state() != 1 {
+                return;
+            }
+            if is_still_waiting(&state_cancel) {
+                ui.set_loading_hint_visible(true);
+                ui.set_loading_cancel_visible(true);
             }
         });
     }
@@ -208,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_143_local_loading_keeps_its_existing_immediate_hint() {
+    fn issue_206_local_loading_delays_hint_and_shows_cancel_after_timeout() {
         i_slint_backend_testing::init_no_event_loop();
         let (ui, state) = fixture();
         state
@@ -219,6 +246,14 @@ mod tests {
             .begin_directory_navigation(PathBuf::from(r"C:\local"), NavigationKind::Normal);
         refresh_ui(&ui, &state);
         assert_eq!(ui.get_page_state(), 1);
+        assert!(!ui.get_loading_hint_visible());
+        assert!(!ui.get_loading_cancel_visible());
+        advance(179);
+        assert!(!ui.get_loading_hint_visible());
+        advance(1);
         assert!(ui.get_loading_hint_visible());
+        assert!(!ui.get_loading_cancel_visible());
+        advance(2320);
+        assert!(ui.get_loading_cancel_visible());
     }
 }

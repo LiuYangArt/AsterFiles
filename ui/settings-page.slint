@@ -58,6 +58,8 @@ export component SettingsPage inherits Rectangle {
     in property <string> win-e-integration-status;
     in property <bool> window-trace-active;
     in property <string> window-trace-status;
+    private property <bool> win-e-details-expanded: false;
+    private property <bool> everything-help-expanded: false;
 
     public pure function settings-title(section: int) -> string {
         if section == 0 { return UiTexts.values.text-settings-general; }
@@ -92,7 +94,7 @@ export component SettingsPage inherits Rectangle {
                         Text { text: section; color: VisualStyle.text-primary; font-size: 14px; vertical-alignment: center; overflow: elide; }
                     }
                     settings-nav-touch := TouchArea { mouse-cursor: pointer; clicked => { root.settings-section = index; } }
-                    accessible-role: button; accessible-label: section;
+                    accessible-role: button; accessible-id: "settings-nav/" + index; accessible-label: section; accessible-action-default => { root.settings-section = index; }
                 }
                 Rectangle { vertical-stretch: 1; }
             }
@@ -171,7 +173,7 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                         Rectangle {
-                            height: 238px; border-radius: 8px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface-subtle;
+                            height: root.win-e-details-expanded ? 264px : 144px; border-radius: 8px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface-subtle;
                             VerticalLayout {
                                 padding-left: 20px; padding-right: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 8px;
                                 HorizontalLayout {
@@ -182,11 +184,12 @@ export component SettingsPage inherits Rectangle {
                                         Text { text: UiTexts.values.text-integration-experimental; color: VisualStyle.text-secondary; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
+                                    StandaloneActionButton { width: 92px; height: 24px; accessible-id: "settings-win-e-toggle"; label: root.win-e-details-expanded ? UiTexts.values.text-hide-details : UiTexts.values.text-show-details; clicked => { root.win-e-details-expanded = !root.win-e-details-expanded; } }
                                 }
-                                Text { text: UiTexts.values.text-win-e-detail; color: VisualStyle.text-secondary; font-size: 12px; wrap: word-wrap; }
-                                Text { text: UiTexts.values.text-win-e-risk; color: VisualStyle.danger; font-size: 11px; wrap: word-wrap; }
                                 Text { text: UiTexts.values.text-integration-status + " " + root.win-e-integration-status; color: root.win-e-integration-enabled && !root.win-e-integration-needs-repair ? VisualStyle.accent : VisualStyle.text-secondary; font-size: 12px; overflow: elide; }
-                                Rectangle {
+                                if root.win-e-details-expanded: Text { text: UiTexts.values.text-win-e-detail; color: VisualStyle.text-secondary; font-size: 12px; wrap: word-wrap; }
+                                if root.win-e-details-expanded: Text { text: UiTexts.values.text-win-e-risk; color: VisualStyle.danger; font-size: 11px; wrap: word-wrap; }
+                                if root.win-e-details-expanded: Rectangle {
                                     height: 18px;
                                     Text { text: UiTexts.values.text-integration-path-label + " " + root.win-e-integration-bound-path; color: VisualStyle.text-secondary; font-size: 11px; overflow: elide; }
                                     Tooltip { text: @markdown("\{root.win-e-integration-bound-path}"); }
@@ -279,14 +282,19 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                         Rectangle {
-                            height: 174px; border-radius: 8px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface-subtle;
+                            height: root.everything-help-expanded ? 190px : 54px; border-radius: 8px; border-width: 1px; border-color: VisualStyle.border; background: VisualStyle.surface-subtle;
                             VerticalLayout {
                                 padding-left: 20px; padding-right: 20px; padding-top: 14px; padding-bottom: 14px; spacing: 6px;
-                                Text { text: UiTexts.values.text-everything-help; color: VisualStyle.text-primary; font-size: 15px; font-weight: 600; }
-                                Text { text: UiTexts.values.text-everything-help-install; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
-                                Text { text: UiTexts.values.text-everything-help-dependencies; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
-                                Text { text: UiTexts.values.text-everything-help-independent; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
-                                Text { text: UiTexts.values.text-everything-help-settings; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    height: 24px;
+                                    Text { text: UiTexts.values.text-everything-help; color: VisualStyle.text-primary; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    StandaloneActionButton { width: 92px; height: 24px; accessible-id: "settings-everything-help-toggle"; label: root.everything-help-expanded ? UiTexts.values.text-hide-details : UiTexts.values.text-show-details; clicked => { root.everything-help-expanded = !root.everything-help-expanded; } }
+                                }
+                                if root.everything-help-expanded: Text { text: UiTexts.values.text-everything-help-install; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                if root.everything-help-expanded: Text { text: UiTexts.values.text-everything-help-dependencies; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                if root.everything-help-expanded: Text { text: UiTexts.values.text-everything-help-independent; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
+                                if root.everything-help-expanded: Text { text: UiTexts.values.text-everything-help-settings; color: VisualStyle.text-secondary; font-size: 11px; wrap: word-wrap; }
                             }
                         }
                         HorizontalLayout {

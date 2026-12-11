@@ -201,7 +201,7 @@ export component AppWindow inherits Window {
     in property <int> sort-field: 0;
     in property <bool> sort-descending: false;
     in property <int> page-state: 0;
-    in property <bool> loading-hint-visible: false;
+    in property <bool> loading-hint-visible: false; in property <bool> loading-cancel-visible: false; in property <bool> can-write-directory: false; in property <bool> can-paste-directory: false; in property <bool> search-can-switch-global: false;
     in property <int> loading-hint-generation: 0;
     in property <bool> dark-theme: false;
     in property <int> theme-mode: 0;
@@ -237,7 +237,7 @@ export component AppWindow inherits Window {
     callback request-search-position(float);
     callback request-folder-size-range(float, float);
     callback begin-search <=> navigation.begin-search;
-    callback exit-search(); callback open-command-palette(); callback open-selected-file-location(); callback open-selection-more-menu(float, float);
+    callback exit-search(); callback open-command-palette(); callback open-selected-file-location(); callback open-selection-more-menu(float, float); callback expand-search-subfolders(); callback switch-search-global(); callback cancel-loading();
     callback toggle-search-depth <=> navigation.toggle-search-depth;
 
     callback cancel-address-edit <=> navigation.cancel-address-edit;
@@ -642,7 +642,8 @@ export component AppWindow inherits Window {
                     legacy-grid-extent <=> root.legacy-grid-extent;
                     legacy-grid-visible-height <=> root.legacy-grid-visible-height;
                     list-viewport-y <=> root.list-viewport-y;
-                    loading-hint-visible: root.loading-hint-visible;
+                    loading-hint-visible: root.loading-hint-visible; loading-cancel-visible: root.loading-cancel-visible; can-write-directory: root.can-write-directory; can-paste-directory: root.can-paste-directory; search-depth-enabled: root.search-depth-enabled; search-recursive: root.search-recursive; search-can-switch-global: root.search-can-switch-global;
+                    create-default-folder() => { root.create-default-folder(); } paste-files() => { root.paste-files(); } expand-search-subfolders() => { root.expand-search-subfolders(); } switch-search-global() => { root.switch-search-global(); } cancel-loading() => { root.cancel-loading(); }
                     minimal: root.minimal;
                     navigate-home-item(p0) => { root.navigate-home-item(p0); }
                     normal-created-width <=> root.normal-created-width;

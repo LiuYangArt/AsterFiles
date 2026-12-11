@@ -168,13 +168,53 @@ export component Sidebar inherits Rectangle {
                     accessible-role: button; accessible-id: "sidebar/" + location.group-kind + "/" + location.stable-id; accessible-label: location.label; accessible-item-selectable: true; accessible-item-selected: self.is-active;
                 }
                 SidebarGroupHeader { accessible-id: "sidebar-group-network"; visible: root.network-visible; height: self.visible ? 30px : 0px; label: UiTexts.values.text-network; expanded: root.network-expanded; toggled => { root.network-expanded = !root.network-expanded; root.toggle-network(); sidebar-scroll.clamp-viewport(); } }
-                if root.network-visible && root.network-expanded: Rectangle {
-                    height: root.network-discovery-loading || root.network-discovery-empty || root.network-discovery-error != "" ? 28px : 0px;
-                    status-text := Text { x: 8px; width: parent.width - 16px; text: root.network-discovery-error != "" ? root.network-discovery-error : root.network-discovery-loading ? UiTexts.values.text-network-discovery-loading : root.network-discovery-empty ? UiTexts.values.text-network-discovery-empty : ""; color: VisualStyle.text-muted; font-size: 11px; vertical-alignment: center; overflow: elide; }
-                    status-touch := TouchArea { enabled: !root.network-discovery-loading; mouse-cursor: self.enabled ? pointer : default; clicked => { root.refresh-network(); } }
-                    accessible-role: button;
-                    accessible-label: UiTexts.values.text-refresh + " " + UiTexts.values.text-network + ": " + status-text.text;
-                    accessible-enabled: !root.network-discovery-loading;
+                if root.network-visible && root.network-expanded && (root.network-discovery-loading || root.network-discovery-empty || root.network-discovery-error != ""): Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    background: root.network-discovery-error != "" ? VisualStyle.surface-subtle : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        status-text := Text {
+                            horizontal-stretch: 1;
+                            text: root.network-discovery-error != "" ? root.network-discovery-error : root.network-discovery-loading ? UiTexts.values.text-network-discovery-loading : UiTexts.values.text-network-discovery-empty;
+                            color: root.network-discovery-error != "" ? VisualStyle.danger : VisualStyle.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if !root.network-discovery-loading: Rectangle {
+                            y: 5px;
+                            width: retry-layout.preferred-width;
+                            horizontal-stretch: 0;
+                            height: 22px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: VisualStyle.border;
+                            background: retry-touch.pressed ? VisualStyle.surface-pressed : retry-touch.has-hover ? VisualStyle.surface-hover : VisualStyle.surface;
+                            retry-layout := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: UiTexts.values.text-retry;
+                                    color: VisualStyle.text-primary;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            retry-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.refresh-network(); }
+                            }
+                            Tooltip { text: @markdown("\{UiTexts.values.text-refresh} \{UiTexts.values.text-network}"); }
+                            accessible-role: button;
+                            accessible-id: "sidebar-network-retry";
+                            accessible-label: UiTexts.values.text-retry + " " + UiTexts.values.text-network;
+                            accessible-action-default => { root.refresh-network(); }
+                        }
+                    }
+                    if root.network-discovery-error != "": Tooltip { text: @markdown("\{root.network-discovery-error}"); }
                 }
                 for location in root.sidebar-items: network-row := Rectangle {
                     private property <bool> is-active: location.stable-id != "" && location.stable-id == root.active-sidebar-id;

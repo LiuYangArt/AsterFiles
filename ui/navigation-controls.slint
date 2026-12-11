@@ -151,6 +151,7 @@ export component AddressEditor inherits Rectangle {
             mouse-cursor: root.depth-enabled ? pointer : default;
             clicked => { root.toggle-depth(); }
         }
+        Tooltip { text: @markdown("\{root.depth-label}"); }
         accessible-role: button;
         accessible-id: "search-depth";
         accessible-checkable: true;
@@ -210,6 +211,7 @@ export component AddressEditor inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { root.cancelled(); }
         }
+        Tooltip { text: @markdown("\{root.cancel-label}"); }
         accessible-role: button;
         accessible-id: "address-cancel";
         accessible-action-default => { root.cancelled(); }

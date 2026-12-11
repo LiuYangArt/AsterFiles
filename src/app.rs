@@ -14910,7 +14910,19 @@ fn refresh_operation_window(ui: &OperationWindow, state: &SharedSessions) {
     ui.window()
         .set_size(slint::LogicalSize::new(580.0, window_height));
     ui.set_dark_theme(dark_theme);
-    let (title, cancel, retry, pause, resume, pausing, cancelling, empty, close) = match language {
+    let (
+        title,
+        cancel,
+        retry,
+        pause,
+        resume,
+        pausing,
+        cancelling,
+        empty,
+        close,
+        show_details,
+        hide_details,
+    ) = match language {
         Language::Chinese => (
             "文件操作",
             "取消",
@@ -14921,6 +14933,8 @@ fn refresh_operation_window(ui: &OperationWindow, state: &SharedSessions) {
             "正在取消",
             "没有文件操作",
             "关闭",
+            "展开详情",
+            "收起详情",
         ),
         Language::English => (
             "File operations",
@@ -14932,6 +14946,8 @@ fn refresh_operation_window(ui: &OperationWindow, state: &SharedSessions) {
             "Cancelling",
             "No file operations",
             "Close",
+            "Show details",
+            "Hide details",
         ),
     };
     ui.set_text_file_operations(title.into());
@@ -14942,6 +14958,8 @@ fn refresh_operation_window(ui: &OperationWindow, state: &SharedSessions) {
     ui.set_text_pausing_operation(pausing.into());
     ui.set_text_cancelling_operation(cancelling.into());
     ui.set_text_no_operations(empty.into());
+    ui.set_text_show_details(show_details.into());
+    ui.set_text_hide_details(hide_details.into());
 
     ui.set_text_window_close(close.into());
 }

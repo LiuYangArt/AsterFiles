@@ -184,8 +184,9 @@ export component NavigationBar inherits Rectangle {
                             }
                         }
                     }
+                    private property <length> search-hint-slot: search-hint-pill.width + 10px;
                     breadcrumb-strip := Rectangle {
-                        x: 28px + context-badge-slot; y: 3px; width: max(0px, parent.width - 54px - context-badge-slot); height: 30px;
+                        x: 28px + context-badge-slot; y: 3px; width: max(0px, parent.width - 36px - context-badge-slot - search-hint-slot); height: 30px;
                         clip: true;
                         for crumb in root.breadcrumbs: BreadcrumbButton {
                             x: crumb.offset * 1px; width: crumb.extent * 1px;
@@ -207,6 +208,40 @@ export component NavigationBar inherits Rectangle {
                                 }
                             }
                         }
+                    }
+                    search-hint-pill := Rectangle {
+                        x: max(28px + context-badge-slot, parent.width - self.width - 6px);
+                        y: (parent.height - self.height) / 2;
+                        width: search-hint-layout.preferred-width;
+                        height: 22px;
+                        border-radius: 4px;
+                        background: search-hint-touch.pressed ? VisualStyle.surface-pressed : search-hint-touch.has-hover ? VisualStyle.surface-hover : transparent;
+                        search-hint-layout := HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 4px;
+                            Image {
+                                width: 13px; height: 13px;
+                                y: (parent.height - self.height) / 2;
+                                source: IconMap.action-search-current;
+                                colorize: VisualStyle.text-muted;
+                            }
+                            if !root.minimal: Text {
+                                text: UiTexts.values.text-search-hint + " (Ctrl+L)";
+                                color: VisualStyle.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        search-hint-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.begin-search(); }
+                        }
+                        Tooltip { text: @markdown("\{UiTexts.values.text-search-hint} (Ctrl+L)"); }
+                        accessible-role: button;
+                        accessible-id: "address-search-hint";
+                        accessible-label: UiTexts.values.text-search-hint;
+                        accessible-action-default => { root.begin-search(); }
                     }
                 }
                 address-editor := AddressEditor { visible: root.address-editing; x: 4px; y: 2px; width: parent.width - 8px; height: parent.height - 4px; text <=> root.address-input; address-label: root.search-mode ? UiTexts.values.text-parent-path : UiTexts.values.text-address; cancel-label: UiTexts.values.text-cancel-edit; depth-enabled: root.search-mode && root.search-depth-enabled; recursive: root.search-recursive; depth-label: !root.search-depth-enabled ? UiTexts.values.text-search-global-disabled : (root.search-recursive ? UiTexts.values.text-search-recursive : UiTexts.values.text-search-current); changed(value) => { root.address-input-changed(value); } accepted(value) => { root.navigate-path(value); } cancelled => { root.cancel-address-edit(); } focus-lost => { if root.address-editing { root.dismiss-address-edit(); } } toggle-depth => { root.toggle-search-depth(); } }

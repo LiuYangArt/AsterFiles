@@ -14,7 +14,7 @@ fn number_after(source: &str, prefix: &str, suffix: &str) -> f64 {
 fn issue_186_progress_slot_clips_entire_indeterminate_cycle() {
     let source = include_str!("../../ui/operation-window.slint");
     let slot = source
-        .split_once("y: 110px;")
+        .split_once("y: card.expanded ? 114px : 58px;")
         .expect("operation progress slot exists")
         .1
         .split_once("HorizontalLayout {")

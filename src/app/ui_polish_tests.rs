@@ -1044,3 +1044,51 @@ fn issue_205_context_badges_and_selection_action_bar_projection_work() {
     assert!(!loaded.selection_action_bar_enabled);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn issue_206_empty_states_search_scope_and_cancel_loading_project_correctly() {
+    i_slint_backend_testing::init_no_event_loop();
+    let local = PathBuf::from(r"C:\issue-206-empty");
+    let mut app = AppState::new_for_test(vec![local.clone()], 0, [0, 1, 2, 3]);
+    let tab_id = app.active_window_state().active_tab;
+    let window_id = app.active_window;
+    app.tab_mut(tab_id).unwrap().load_state = LoadState::Complete;
+
+    let state = WindowSessions::new(Arc::new(Mutex::new(app)), window_id);
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    refresh_ui(&ui, &state);
+
+    // Local writable empty folder without clipboard
+    assert!(ui.get_can_write_directory());
+    assert!(!ui.get_can_paste_directory());
+    assert!(!ui.get_search_can_switch_global());
+
+    // Clipboard present enables empty-folder paste button
+    state.lock().unwrap().clipboard_has_files = true;
+    refresh_ui(&ui, &state);
+    assert!(ui.get_can_paste_directory());
+
+    // Directory search allows switching to global search; global search hides that button
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.search_depth = SearchDepth::CurrentFolder;
+        tab.begin_search(SearchScope::Directory(local.clone()), "missing".to_owned());
+    }
+    refresh_ui(&ui, &state);
+    assert!(!ui.get_can_write_directory());
+    assert!(!ui.get_can_paste_directory());
+    assert!(ui.get_search_can_switch_global());
+    assert!(!ui.get_search_recursive());
+
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.search_depth = SearchDepth::Recursive;
+        tab.begin_search(SearchScope::Global, "missing".to_owned());
+    }
+    refresh_ui(&ui, &state);
+    assert!(!ui.get_search_can_switch_global());
+    assert!(ui.get_search_recursive());
+}
