@@ -81,6 +81,7 @@ ui_texts! {
     text_new_tab_opens_home: ("新标签页打开 Home", "Open Home in new tabs"),
     text_quick_menu_backdrop: ("右键菜单磨砂效果", "Context menu acrylic effect"),
     text_quick_menu_backdrop_opacity: ("菜单背景不透明度", "Menu background opacity"),
+    text_selection_action_bar: ("选中条目时显示底部悬浮操作条", "Show floating action bar on selection"),
     text_system_integration: ("系统集成", "System integration"),
     text_folder_default_title: ("默认使用 AsterFiles 打开文件夹", "Open folders with AsterFiles by default"),
     text_folder_default_detail: ("让本地文件夹和磁盘的默认打开动作进入 AsterFiles。仅影响当前用户，不需要管理员权限。", "Route the default action for local folders and drives to AsterFiles. This affects only the current user and requires no administrator access."),
@@ -147,8 +148,16 @@ ui_texts! {
     text_drop_link: ("在此处创建快捷方式", "Create shortcut here"),
     text_drop_cancel: ("取消", "Cancel"),
     text_context_search: ("搜索命令", "Search commands"),
+    text_command_palette_search: ("输入命令或快捷键…", "Type a command or shortcut…"),
     text_context_loading: ("正在加载 Windows 菜单…", "Loading Windows menu…"),
     text_context_empty: ("没有匹配的命令", "No matching commands"),
+    text_action_copy: ("复制", "Copy"),
+    text_action_cut: ("剪切", "Cut"),
+    text_action_rename: ("重命名", "Rename"),
+    text_action_delete: ("删除", "Delete"),
+    text_action_more: ("更多", "More"),
+    text_open_file_location: ("打开所在位置", "Open file location"),
+    text_exit_search: ("退出搜索", "Exit search"),
     text_file_operations: ("文件操作", "File operations"),
     text_task_count: ("个任务", "tasks"),
     text_everything: ("Everything", "Everything"),
@@ -690,6 +699,49 @@ impl Texts {
             self.choose("已完成内容统计", "Discovery complete")
         } else {
             self.choose("正在发现项目", "Discovering items")
+        }
+    }
+
+    pub fn location_context_badge(self, kind: u8) -> &'static str {
+        match kind {
+            1 => self.choose("本地", "Local"),
+            2 => "SMB",
+            3 => "WebDAV",
+            4 => self.choose("库", "Library"),
+            5 => self.choose("搜索", "Search"),
+            _ => "",
+        }
+    }
+
+    pub fn search_scope_badge(self, scope: &crate::domain::SearchScope, recursive: bool) -> String {
+        match scope {
+            crate::domain::SearchScope::Global => {
+                self.choose("全局搜索", "Global search").to_owned()
+            }
+            crate::domain::SearchScope::Directory(dir) => {
+                let name = dir
+                    .file_name()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| dir.display().to_string());
+                match (self.language, recursive) {
+                    (Language::Chinese, true) => format!("范围：{name} · 含子目录"),
+                    (Language::Chinese, false) => format!("范围：{name} · 当前目录"),
+                    (Language::English, true) => format!("Scope: {name} · Recursive"),
+                    (Language::English, false) => format!("Scope: {name} · Current folder"),
+                }
+            }
+            crate::domain::SearchScope::Library { display_name, .. } => match self.language {
+                Language::Chinese => format!("范围：库 · {display_name}"),
+                Language::English => format!("Scope: Library · {display_name}"),
+            },
+        }
+    }
+
+    pub fn selected_items_short(self, count: usize) -> String {
+        match self.language {
+            Language::Chinese => format!("已选 {count} 项"),
+            Language::English => format!("{count} selected"),
         }
     }
 

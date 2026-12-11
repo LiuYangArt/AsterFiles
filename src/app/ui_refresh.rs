@@ -228,6 +228,7 @@ fn project_settings(ui: &AppWindow, app: &AppState) {
     ui.set_new_tab_opens_home(app.new_tab_opens_home);
     ui.set_quick_menu_backdrop(app.quick_menu_backdrop);
     ui.set_quick_menu_backdrop_opacity(f32::from(app.quick_menu_backdrop_opacity));
+    ui.set_selection_action_bar_enabled(app.selection_action_bar_enabled);
     ui.set_everything_path(
         app.everything
             .config
@@ -417,6 +418,37 @@ fn project_navigation(
         visible_path.clone()
     };
     let current_location_path = tab.visible_path();
+    let location_context_kind = if tab.page_source == PageSource::Search {
+        5
+    } else {
+        match tab.visible_location() {
+            Some(NavigationLocation::Home) | None => 0,
+            Some(NavigationLocation::WebDav(_)) => 3,
+            Some(NavigationLocation::Library(_)) => 4,
+            Some(NavigationLocation::Directory(path)) => {
+                if crate::network::is_unc_path(path) {
+                    2
+                } else {
+                    1
+                }
+            }
+        }
+    };
+    ui.set_location_context_kind(location_context_kind);
+    ui.set_location_context_label(
+        texts
+            .location_context_badge(location_context_kind as u8)
+            .into(),
+    );
+    let search_scope_badge = if tab.page_source == PageSource::Search {
+        texts.search_scope_badge(
+            &tab.search_scope,
+            tab.search_depth == SearchDepth::Recursive,
+        )
+    } else {
+        String::new()
+    };
+    ui.set_search_scope_badge_text(search_scope_badge.into());
     ui.set_current_location_icon(
         file_images::location_icon(app, tab)
             .map(file_images::image)
@@ -896,6 +928,13 @@ fn project_status(ui: &AppWindow, app: &AppState, tab: &TabSession) {
         ui.set_toast_tone(0);
     }
     ui.set_selected_count(tab.selected.len() as i32);
+    ui.set_selected_count_label(if tab.selected.is_empty() {
+        "".into()
+    } else {
+        Texts::new(app.language)
+            .selected_items_short(tab.selected.len())
+            .into()
+    });
     ui.set_context_menu_has_entry(!tab.selected.is_empty() || tab.focused.is_some());
     ui.set_status_text(status_text(tab, Texts::new(app.language)).into());
 }

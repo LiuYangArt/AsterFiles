@@ -823,3 +823,224 @@ fn issue_204_optimistic_quick_access_pin_unpin_and_rollback_work() {
     assert!(!app.sidebar.iter().any(|loc| loc.path == target));
     assert_eq!(app.operation_errors.len(), 1);
 }
+
+#[test]
+fn issue_205_command_palette_builds_filters_and_covers_categories() {
+    let root = PathBuf::from(r"C:\issue-205-palette");
+    let mut app = AppState::new_for_test(vec![root.clone()], 0, [0, 1, 2, 3]);
+    let tab_id = app.active_window_state().active_tab;
+    {
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.load_state = LoadState::Complete;
+        tab.replace_entries(vec![file_entry(1, "report.pdf", Some(42), false)]);
+        tab.selected = vec![EntryId(1)].into();
+        tab.focused = Some(EntryId(1));
+    }
+
+    let rows = command_palette_rows(&app, true);
+    for expected_id in [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        CMD_REFRESH,
+        CMD_VIEW_BASE + i32::from(ViewMode::Details.storage_code()),
+        CMD_SORT_BASE + i32::from(SortField::Name.storage_code()),
+        CMD_GROUP_BASE + i32::from(GroupField::Kind.storage_code()),
+        CMD_PALETTE_NEW_TAB,
+        CMD_PALETTE_OPEN_SETTINGS,
+        CMD_PALETTE_TOGGLE_HIDDEN,
+    ] {
+        assert!(
+            rows.iter().any(|row| row.id == expected_id && row.enabled),
+            "expected enabled command {expected_id} in command palette"
+        );
+    }
+
+    // Pinyin, English, and Chinese fuzzy filtering all hit expected commands.
+    let settings_hits = filtered_context_rows(&rows, "shezhi");
+    assert!(
+        settings_hits
+            .iter()
+            .any(|row| row.id == CMD_PALETTE_OPEN_SETTINGS)
+    );
+    let details_hits = filtered_context_rows(&rows, "details");
+    assert!(
+        details_hits
+            .iter()
+            .any(|row| row.id == CMD_VIEW_BASE + i32::from(ViewMode::Details.storage_code()))
+    );
+    let group_hits = filtered_context_rows(&rows, "分组");
+    assert!(
+        group_hits
+            .iter()
+            .any(|row| row.id == CMD_GROUP_BASE + i32::from(GroupField::Kind.storage_code()))
+    );
+
+    // In search results mode with single selection, "Open file location" is pinned at index 0.
+    {
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.begin_search(SearchScope::Directory(root.clone()), "report".to_owned());
+        tab.replace_entries(vec![file_entry(1, "report.pdf", Some(42), false)]);
+        tab.selected = vec![EntryId(1)].into();
+        tab.focused = Some(EntryId(1));
+    }
+    let search_rows = command_palette_rows(&app, false);
+    assert_eq!(search_rows[0].id, CMD_OPEN_FILE_LOCATION);
+    assert!(search_rows[0].default);
+    assert!(
+        search_rows
+            .iter()
+            .any(|row| row.id == CMD_PALETTE_EXIT_SEARCH)
+    );
+}
+
+#[test]
+fn issue_205_context_badges_and_selection_action_bar_projection_work() {
+    i_slint_backend_testing::init_no_event_loop();
+    let local = PathBuf::from(r"C:\issue-205-ctx");
+    let app = AppState::new_for_test(vec![local.clone()], 0, [0, 1, 2, 3]);
+    let tab_id = app.active_window_state().active_tab;
+    let window_id = app.active_window;
+    let state = WindowSessions::new(Arc::new(Mutex::new(app)), window_id);
+    let ui = AppWindow::new().unwrap();
+
+    // Local directory context
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_location_context_kind(), 1);
+    assert_eq!(ui.get_location_context_label().as_str(), "本地");
+    assert_eq!(ui.get_search_scope_badge_text().as_str(), "");
+    assert_eq!(ui.get_selected_count(), 0);
+    assert_eq!(ui.get_selected_count_label().as_str(), "");
+
+    // Single selection projects short selection label
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.load_state = LoadState::Complete;
+        tab.replace_entries(vec![file_entry(1, "doc.txt", Some(10), false)]);
+        tab.selected = vec![EntryId(1)].into();
+        tab.focused = Some(EntryId(1));
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_selected_count(), 1);
+    assert_eq!(ui.get_selected_count_label().as_str(), "已选 1 项");
+
+    // SMB UNC context
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        let (req, _) =
+            tab.begin_directory_navigation(PathBuf::from(r"\\nas\media"), NavigationKind::Normal);
+        tab.finish_directory_navigation(
+            req,
+            NavigationLocation::Directory(PathBuf::from(r"\\nas\media")),
+            DirectoryViewPreference::default(),
+            None,
+        );
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_location_context_kind(), 2);
+    assert_eq!(ui.get_location_context_label().as_str(), "SMB");
+
+    // WebDAV context
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        let place = crate::domain::WebDavPlace {
+            connection_id: 7,
+            revision: 1,
+            root: "/".to_owned(),
+            path: "/docs".to_owned(),
+        };
+        let (req, _) = tab.begin_navigation(
+            NavigationLocation::WebDav(place.clone()),
+            NavigationKind::Normal,
+        );
+        tab.finish_directory_navigation(
+            req,
+            NavigationLocation::WebDav(place),
+            DirectoryViewPreference::default(),
+            None,
+        );
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_location_context_kind(), 3);
+    assert_eq!(ui.get_location_context_label().as_str(), "WebDAV");
+
+    // Library context
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        let lib = crate::domain::LibraryLocationId {
+            identity: "lib-docs".into(),
+            display_name: "文档".to_owned(),
+        };
+        let (req, _) = tab.begin_navigation(
+            NavigationLocation::Library(lib.clone()),
+            NavigationKind::Normal,
+        );
+        tab.finish_directory_navigation(
+            req,
+            NavigationLocation::Library(lib),
+            DirectoryViewPreference::default(),
+            None,
+        );
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_location_context_kind(), 4);
+    assert_eq!(ui.get_location_context_label().as_str(), "库");
+
+    // Search results context + scope badge + exit search clears badge
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.begin_search(SearchScope::Directory(local.clone()), "doc".to_owned());
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_location_context_kind(), 5);
+    assert_eq!(ui.get_location_context_label().as_str(), "搜索");
+    assert_eq!(
+        ui.get_search_scope_badge_text().as_str(),
+        "范围：issue-205-ctx · 含子目录"
+    );
+
+    {
+        let mut app = state.lock().unwrap();
+        app.tab_mut(tab_id).unwrap().cancel_address_edit();
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_search_scope_badge_text().as_str(), "");
+    assert_eq!(ui.get_location_context_kind(), 4);
+
+    // Selection action bar setting defaults to enabled, projects to UI, and persists across session_store.
+    assert!(ui.get_selection_action_bar_enabled());
+    state.lock().unwrap().selection_action_bar_enabled = false;
+    refresh_regions(&ui, &state, RefreshRegions::SETTINGS);
+    assert!(!ui.get_selection_action_bar_enabled());
+
+    let dir = std::env::temp_dir().join(format!(
+        "asterfiles-issue-205-session-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let session_file = dir.join("session.bin");
+    let session = session_store::SessionState::new(
+        session_store::WindowPlacement {
+            x: 100,
+            y: 100,
+            width: 1180,
+            height: 760,
+        },
+        0,
+        vec![NavigationLocation::Home],
+    )
+    .unwrap()
+    .with_selection_action_bar(false);
+    session_store::save(&session_file, &session).unwrap();
+    let loaded = session_store::load(&session_file).unwrap();
+    assert!(!loaded.selection_action_bar_enabled);
+    let _ = std::fs::remove_dir_all(&dir);
+}

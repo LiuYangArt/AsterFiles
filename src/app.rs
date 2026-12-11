@@ -1740,6 +1740,7 @@ struct AppState {
     new_tab_opens_home: bool,
     quick_menu_backdrop: bool,
     quick_menu_backdrop_opacity: u8,
+    selection_action_bar_enabled: bool,
     sidebar_visibility: session_store::SidebarVisibility,
     system_dark_theme: bool,
     system_accent: Option<u32>,
@@ -1965,6 +1966,7 @@ impl AppState {
             new_tab_opens_home: true,
             quick_menu_backdrop: true,
             quick_menu_backdrop_opacity: session_store::DEFAULT_QUICK_MENU_BACKDROP_OPACITY,
+            selection_action_bar_enabled: true,
             sidebar_visibility: session_store::SidebarVisibility::default(),
             system_dark_theme,
             system_accent: None,
@@ -3339,6 +3341,7 @@ pub fn run(
         new_tab_opens_home,
         quick_menu_backdrop,
         quick_menu_backdrop_opacity,
+        selection_action_bar_enabled,
         sidebar_visibility,
         network_locations,
         network_devices,
@@ -3371,6 +3374,7 @@ pub fn run(
                 session.new_tab_opens_home,
                 session.quick_menu_backdrop,
                 session.quick_menu_backdrop_opacity,
+                session.selection_action_bar_enabled,
                 session.sidebar_visibility,
                 session.network_locations,
                 session.network_devices,
@@ -3393,6 +3397,7 @@ pub fn run(
                 true,
                 true,
                 session_store::DEFAULT_QUICK_MENU_BACKDROP_OPACITY,
+                true,
                 session_store::SidebarVisibility::default(),
                 Vec::new(),
                 Vec::new(),
@@ -3444,6 +3449,7 @@ pub fn run(
         app.new_tab_opens_home = new_tab_opens_home;
         app.quick_menu_backdrop = quick_menu_backdrop;
         app.quick_menu_backdrop_opacity = quick_menu_backdrop_opacity;
+        app.selection_action_bar_enabled = selection_action_bar_enabled;
         app.sidebar_visibility = sidebar_visibility;
         app.network_locations = network_locations;
         app.network_location_generation = app.network_location_generation.wrapping_add(1).max(1);
@@ -3936,6 +3942,7 @@ pub fn run(
         new_tab_opens_home,
         quick_menu_backdrop,
         quick_menu_backdrop_opacity,
+        selection_action_bar_enabled,
         sidebar_visibility,
         network_locations,
         network_devices,
@@ -3984,6 +3991,7 @@ pub fn run(
             app.new_tab_opens_home,
             app.quick_menu_backdrop,
             app.quick_menu_backdrop_opacity,
+            app.selection_action_bar_enabled,
             app.sidebar_visibility,
             app.network_locations.clone(),
             app.network_discovery
@@ -4022,7 +4030,8 @@ pub fn run(
                 sidebar_visibility,
                 network_locations,
                 network_devices,
-            ),
+            )
+            .map(|session| session.with_selection_action_bar(selection_action_bar_enabled)),
         );
     }
     clear_window_runtimes();
@@ -6316,6 +6325,27 @@ const CMD_QUICK_ACCESS_PIN: i32 = 199;
 const CMD_QUICK_ACCESS_UNPIN: i32 = 200;
 const CMD_SIDEBAR_VISIBILITY_BASE: i32 = 210;
 const CMD_OPEN_FILE_LOCATION: i32 = 220;
+const CMD_PALETTE_NEW_TAB: i32 = 300;
+const CMD_PALETTE_CLOSE_TAB: i32 = 301;
+const CMD_PALETTE_RESTORE_TAB: i32 = 302;
+const CMD_PALETTE_GO_HOME: i32 = 303;
+const CMD_PALETTE_NAVIGATE_UP: i32 = 304;
+const CMD_PALETTE_NAVIGATE_BACK: i32 = 305;
+const CMD_PALETTE_NAVIGATE_FORWARD: i32 = 306;
+const CMD_PALETTE_FOCUS_SEARCH: i32 = 307;
+const CMD_PALETTE_EXIT_SEARCH: i32 = 308;
+const CMD_PALETTE_OPEN_SETTINGS: i32 = 309;
+const CMD_PALETTE_TOGGLE_HIDDEN: i32 = 310;
+const CMD_PALETTE_THEME_SYSTEM: i32 = 311;
+const CMD_PALETTE_THEME_LIGHT: i32 = 312;
+const CMD_PALETTE_THEME_DARK: i32 = 313;
+const CMD_PALETTE_TOGGLE_LANGUAGE: i32 = 314;
+const CMD_PALETTE_OPEN_OPERATIONS: i32 = 315;
+const CMD_PALETTE_UNDO: i32 = 316;
+const CMD_PALETTE_COPY_PATH: i32 = 317;
+const CMD_PALETTE_PERMANENT_DELETE: i32 = 318;
+const CMD_PALETTE_PROPERTIES: i32 = 319;
+const CMD_PALETTE_TOGGLE_SELECTION_BAR: i32 = 320;
 const NODE_VIEW: i32 = 10_001;
 const NODE_SORT: i32 = 10_002;
 const NODE_GROUP: i32 = 10_003;
@@ -6337,6 +6367,7 @@ enum QuickMenuScope {
         target: platform::windows::context_menu::ShellMenuItemTarget,
     },
     SidebarBackground,
+    CommandPalette,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -6413,6 +6444,7 @@ struct QuickMenuState {
     active_sidebar_target: Option<SidebarMenuResolved>,
     next_submenu_node: i32,
     active_submenu_token: Option<u64>,
+    command_palette: bool,
     active_submenu_request: u64,
     pending_shell_delete_permanent: bool,
 }
@@ -6971,7 +7003,7 @@ fn quick_menu_key_is_current(state: &SharedSessions, key: &QuickMenuKey) -> bool
                     current.generation == *generation && current.target == *target
                 })
             }
-            QuickMenuScope::SidebarBackground => true,
+            QuickMenuScope::SidebarBackground | QuickMenuScope::CommandPalette => true,
         }
     })
 }
@@ -7569,6 +7601,557 @@ fn built_in_menu_icon_kind(id: i32, node_id: i32) -> i32 {
         },
     }
 }
+fn palette_row(
+    id: i32,
+    label: &str,
+    search_text: &str,
+    hint: &str,
+    enabled: bool,
+    checked: bool,
+    default: bool,
+) -> ContextCommandRow {
+    ContextCommandRow {
+        id,
+        node_id: 0,
+        label: label.into(),
+        search_text: search_text.into(),
+        hint: hint.into(),
+        enabled,
+        separator: false,
+        shell: false,
+        checked,
+        default,
+        submenu: false,
+        loading: false,
+        placeholder: false,
+        icon_kind: 0,
+    }
+}
+
+fn command_palette_rows(app: &AppState, can_paste: bool) -> Vec<ContextCommandRow> {
+    let language = app.language;
+    let zh = |chinese: &'static str, english: &'static str| {
+        if language == Language::Chinese {
+            chinese
+        } else {
+            english
+        }
+    };
+    let tab = app.active();
+    let is_settings = tab.kind == TabKind::Settings;
+    let is_home = matches!(tab.visible_location(), Some(NavigationLocation::Home));
+    let is_search = tab.page_source == PageSource::Search;
+    let is_library = matches!(tab.visible_location(), Some(NavigationLocation::Library(_)));
+    let in_file_list = !is_settings && !is_home;
+    let selected = tab.selected.len();
+    let can_write_dir = in_file_list && !is_search;
+    let can_back = !is_settings && (tab.has_failed_location() || !tab.back_history().is_empty());
+    let can_forward = !is_settings && !tab.forward_history().is_empty();
+    let can_up = !is_settings && tab.visible_path().and_then(Path::parent).is_some();
+    let can_refresh =
+        !is_settings && !matches!(tab.load_state, LoadState::Loading | LoadState::Partial);
+    let can_close_tab = app.active_window_state().tab_order.len() > 1;
+    let can_restore_tab = !app.active_window_state().closed_tabs.is_empty();
+
+    let mut rows = Vec::new();
+    if is_search {
+        if selected == 1 {
+            rows.push(palette_row(
+                CMD_OPEN_FILE_LOCATION,
+                Texts::new(language).open_file_location(),
+                "打开所在位置 打开文件所在位置 open file location reveal",
+                "",
+                true,
+                false,
+                true,
+            ));
+        }
+        rows.push(palette_row(
+            CMD_PALETTE_EXIT_SEARCH,
+            zh("退出搜索", "Exit search"),
+            "退出搜索 关闭搜索 exit search clear",
+            "Esc",
+            true,
+            false,
+            false,
+        ));
+        rows.push(quick_menu_separator());
+    }
+
+    // File operations
+    rows.extend([
+        palette_row(
+            1,
+            zh("新建文件夹", "New folder"),
+            "新建文件夹 创建目录 new folder mkdir",
+            "Ctrl+Shift+N",
+            can_write_dir,
+            false,
+            false,
+        ),
+        palette_row(
+            2,
+            zh("复制", "Copy"),
+            "复制 copy",
+            "Ctrl+C",
+            in_file_list && selected > 0,
+            false,
+            false,
+        ),
+        palette_row(
+            3,
+            zh("剪切", "Cut"),
+            "剪切 移动 cut move",
+            "Ctrl+X",
+            in_file_list && selected > 0,
+            false,
+            false,
+        ),
+        palette_row(
+            4,
+            zh("粘贴", "Paste"),
+            "粘贴 paste",
+            "Ctrl+V",
+            can_write_dir && can_paste,
+            false,
+            false,
+        ),
+        palette_row(
+            5,
+            zh("重命名", "Rename"),
+            "重命名 改名 rename",
+            "F2",
+            in_file_list && selected == 1,
+            false,
+            false,
+        ),
+        palette_row(
+            6,
+            zh("移入回收站", "Move to Recycle Bin"),
+            "删除 移入回收站 delete recycle trash",
+            "Del",
+            in_file_list && selected > 0,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_PERMANENT_DELETE,
+            zh("永久删除", "Delete permanently"),
+            "永久删除 彻底删除 permanent delete shift",
+            "Shift+Del",
+            in_file_list && selected > 0,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_COPY_PATH,
+            zh("复制路径", "Copy path"),
+            "复制路径 copy path",
+            "Ctrl+Shift+C",
+            in_file_list && (selected > 0 || tab.visible_path().is_some()),
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_UNDO,
+            zh("撤销上一步文件操作", "Undo last file operation"),
+            "撤销 undo",
+            "Ctrl+Z",
+            app.undo_history.can_undo(),
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_PROPERTIES,
+            zh("属性", "Properties"),
+            "属性 properties info",
+            "Alt+Enter",
+            in_file_list && !webdav_ui::location_is_remote(app),
+            false,
+            false,
+        ),
+        quick_menu_separator(),
+    ]);
+
+    // Tabs & navigation
+    rows.extend([
+        palette_row(
+            CMD_PALETTE_NEW_TAB,
+            zh("新建标签页", "New tab"),
+            "新建标签页 new tab",
+            "Ctrl+T",
+            true,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_CLOSE_TAB,
+            zh("关闭当前标签页", "Close current tab"),
+            "关闭标签页 close tab",
+            "Ctrl+W",
+            can_close_tab,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_RESTORE_TAB,
+            zh("恢复刚关闭的标签页", "Reopen closed tab"),
+            "恢复标签页 重新打开标签页 reopen restore tab",
+            "Ctrl+Shift+T",
+            can_restore_tab,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_GO_HOME,
+            zh("前往主页", "Go to Home"),
+            "主页 home",
+            "",
+            !is_home,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_NAVIGATE_UP,
+            zh("返回上级目录", "Go up"),
+            "返回上级 向上 up parent",
+            "Alt+Up",
+            can_up,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_NAVIGATE_BACK,
+            zh("后退", "Back"),
+            "后退 back",
+            "Alt+Left",
+            can_back,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_NAVIGATE_FORWARD,
+            zh("前进", "Forward"),
+            "前进 forward",
+            "Alt+Right",
+            can_forward,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_REFRESH,
+            zh("刷新", "Refresh"),
+            "刷新 重新加载 refresh reload",
+            "F5",
+            can_refresh,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_FOCUS_SEARCH,
+            zh("聚焦地址栏 / 搜索", "Focus address bar / search"),
+            "搜索 地址栏 search address find",
+            "Ctrl+L",
+            !is_settings,
+            false,
+            false,
+        ),
+        quick_menu_separator(),
+    ]);
+
+    // View modes
+    let current_view = app.active_view_mode();
+    let view_labels = [
+        (
+            ViewMode::Details,
+            "视图：详细信息",
+            "View: Details",
+            "视图 details 详细信息",
+        ),
+        (ViewMode::List, "视图：列表", "View: List", "视图 list 列表"),
+        (
+            ViewMode::ExtraLargeIcons,
+            "视图：超大图标",
+            "View: Extra large icons",
+            "视图 extra large icons 超大图标",
+        ),
+        (
+            ViewMode::LargeIcons,
+            "视图：大图标",
+            "View: Large icons",
+            "视图 large icons 大图标",
+        ),
+        (
+            ViewMode::MediumIcons,
+            "视图：中等图标",
+            "View: Medium icons",
+            "视图 medium icons 中等图标",
+        ),
+        (
+            ViewMode::SmallIcons,
+            "视图：小图标",
+            "View: Small icons",
+            "视图 small icons 小图标",
+        ),
+        (
+            ViewMode::Tiles,
+            "视图：平铺",
+            "View: Tiles",
+            "视图 tiles 平铺",
+        ),
+        (
+            ViewMode::Content,
+            "视图：内容",
+            "View: Content",
+            "视图 content 内容",
+        ),
+    ];
+    for (mode, cn, en, keywords) in view_labels {
+        rows.push(palette_row(
+            CMD_VIEW_BASE + i32::from(mode.storage_code()),
+            zh(cn, en),
+            keywords,
+            "",
+            in_file_list,
+            current_view.storage_code() == mode.storage_code(),
+            false,
+        ));
+    }
+    rows.push(quick_menu_separator());
+
+    // Sort
+    let (sort_field, sort_direction, group_field, group_direction) = if is_search {
+        (
+            app.search_view.sort_field,
+            app.search_view.sort_direction,
+            GroupField::None,
+            SortDirection::Ascending,
+        )
+    } else {
+        let preference = tab
+            .visible_path()
+            .map(|path| app.directory_preference(path))
+            .unwrap_or(app.default_directory_view);
+        (
+            preference.sort_field,
+            preference.sort_direction,
+            preference.group_field,
+            preference.group_direction,
+        )
+    };
+    for (field, cn, en, keywords) in [
+        (
+            SortField::Name,
+            "排序：名称",
+            "Sort: Name",
+            "排序 sort name 名称",
+        ),
+        (
+            SortField::Modified,
+            "排序：修改时间",
+            "Sort: Date modified",
+            "排序 sort modified 修改时间",
+        ),
+        (
+            SortField::Created,
+            "排序：创建时间",
+            "Sort: Date created",
+            "排序 sort created 创建时间",
+        ),
+        (
+            SortField::Kind,
+            "排序：类型",
+            "Sort: Type",
+            "排序 sort type kind 类型",
+        ),
+        (
+            SortField::Size,
+            "排序：大小",
+            "Sort: Size",
+            "排序 sort size 大小",
+        ),
+    ] {
+        rows.push(palette_row(
+            CMD_SORT_BASE + i32::from(field.storage_code()),
+            zh(cn, en),
+            keywords,
+            "",
+            in_file_list,
+            sort_field == field,
+            false,
+        ));
+    }
+    rows.push(palette_row(
+        CMD_SORT_ASC,
+        zh("排序：升序", "Sort: Ascending"),
+        "排序 升序 sort ascending asc",
+        "",
+        in_file_list,
+        sort_direction == SortDirection::Ascending,
+        false,
+    ));
+    rows.push(palette_row(
+        CMD_SORT_DESC,
+        zh("排序：降序", "Sort: Descending"),
+        "排序 降序 sort descending desc",
+        "",
+        in_file_list,
+        sort_direction == SortDirection::Descending,
+        false,
+    ));
+    rows.push(quick_menu_separator());
+
+    // Group
+    let group_enabled = in_file_list && !is_search && !is_library;
+    for (field, cn, en, keywords) in [
+        (
+            GroupField::None,
+            "分组：无",
+            "Group: None",
+            "分组 group none 无",
+        ),
+        (
+            GroupField::Name,
+            "分组：名称",
+            "Group: Name",
+            "分组 group name 名称",
+        ),
+        (
+            GroupField::Modified,
+            "分组：修改日期",
+            "Group: Date modified",
+            "分组 group modified 修改日期",
+        ),
+        (
+            GroupField::Created,
+            "分组：创建日期",
+            "Group: Date created",
+            "分组 group created 创建日期",
+        ),
+        (
+            GroupField::Kind,
+            "分组：类型",
+            "Group: Type",
+            "分组 group type kind 类型",
+        ),
+        (
+            GroupField::Size,
+            "分组：大小",
+            "Group: Size",
+            "分组 group size 大小",
+        ),
+    ] {
+        rows.push(palette_row(
+            CMD_GROUP_BASE + i32::from(field.storage_code()),
+            zh(cn, en),
+            keywords,
+            "",
+            group_enabled,
+            group_field == field,
+            false,
+        ));
+    }
+    rows.push(palette_row(
+        CMD_GROUP_ASC,
+        zh("分组：升序", "Group: Ascending"),
+        "分组 升序 group ascending",
+        "",
+        group_enabled,
+        group_direction == SortDirection::Ascending,
+        false,
+    ));
+    rows.push(palette_row(
+        CMD_GROUP_DESC,
+        zh("分组：降序", "Group: Descending"),
+        "分组 降序 group descending",
+        "",
+        group_enabled,
+        group_direction == SortDirection::Descending,
+        false,
+    ));
+    rows.push(quick_menu_separator());
+
+    // Settings & preferences
+    rows.extend([
+        palette_row(
+            CMD_PALETTE_OPEN_SETTINGS,
+            zh("打开设置", "Open settings"),
+            "设置 偏好 settings preferences",
+            "Ctrl+,",
+            true,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_TOGGLE_HIDDEN,
+            zh("显示隐藏文件", "Show hidden files"),
+            "隐藏文件 hidden files toggle",
+            "Ctrl+H",
+            true,
+            app.file_visibility.show_hidden,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_TOGGLE_SELECTION_BAR,
+            zh(
+                "选中条目时显示底部悬浮操作条",
+                "Show floating action bar on selection",
+            ),
+            "悬浮操作条 操作条 selection action bar toggle",
+            "",
+            true,
+            app.selection_action_bar_enabled,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_THEME_SYSTEM,
+            zh("主题：跟随系统", "Theme: Use system setting"),
+            "主题 跟随系统 theme system",
+            "",
+            true,
+            app.theme_mode == crate::session_store::ThemeMode::System,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_THEME_LIGHT,
+            zh("主题：浅色", "Theme: Light"),
+            "主题 浅色 亮色 theme light",
+            "",
+            true,
+            app.theme_mode == crate::session_store::ThemeMode::Light,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_THEME_DARK,
+            zh("主题：深色", "Theme: Dark"),
+            "主题 深色 暗色 theme dark",
+            "",
+            true,
+            app.theme_mode == crate::session_store::ThemeMode::Dark,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_TOGGLE_LANGUAGE,
+            zh("切换界面语言（中 / En）", "Switch language (ZH / EN)"),
+            "语言 中文 英文 language chinese english",
+            "",
+            true,
+            false,
+            false,
+        ),
+        palette_row(
+            CMD_PALETTE_OPEN_OPERATIONS,
+            zh("打开文件操作窗口", "Open file operations"),
+            "文件操作 任务 队列 operations tasks",
+            "",
+            true,
+            false,
+            false,
+        ),
+    ]);
+    rows
+}
+
 fn built_in_context_rows(
     app: &AppState,
     can_paste: bool,
@@ -8153,7 +8736,7 @@ fn update_root_popup_projection(window_id: WindowId) {
         };
         let ui = &runtime.ui;
         let popup = &runtime.quick_menu_popup.root;
-        let (rows, content_height, loading, search, active_index) = runtime
+        let (rows, content_height, loading, search, active_index, command_palette) = runtime
             .quick_menu
             .lock()
             .map(|menu| {
@@ -8164,9 +8747,10 @@ fn update_root_popup_projection(window_id: WindowId) {
                     menu.view.shell_loading,
                     menu.view.search_query.clone(),
                     menu.view.active_index,
+                    menu.command_palette,
                 )
             })
-            .unwrap_or_else(|_| (Vec::new(), 0.0, false, String::new(), -1));
+            .unwrap_or_else(|_| (Vec::new(), 0.0, false, String::new(), -1, false));
         popup.set_rows(ModelRc::new(VecModel::from(popup_rows(&rows))));
         popup.set_content_height(content_height);
         popup.set_loading(loading);
@@ -8175,7 +8759,11 @@ fn update_root_popup_projection(window_id: WindowId) {
         popup.set_dark_theme(ui.get_dark_theme());
         popup.set_backdrop_enabled(ui.get_quick_menu_backdrop());
         let texts = ui.global::<UiTexts>().get_values();
-        popup.set_search_text(texts.text_context_search);
+        popup.set_search_text(if command_palette {
+            texts.text_command_palette_search
+        } else {
+            texts.text_context_search
+        });
         popup.set_loading_text(texts.text_context_loading);
         popup.set_empty_text(texts.text_context_empty);
         sync_popup_semantics(&runtime.quick_menu_popup);
@@ -11641,6 +12229,19 @@ fn wire_mouse_navigation(
                         && character == Some(",") =>
                     {
                         ui.invoke_open_settings();
+                        true
+                    }
+                    _ if ((control
+                        && !alt
+                        && !shift
+                        && character.is_some_and(|value| value.eq_ignore_ascii_case("k")))
+                        || (control
+                            && shift
+                            && !alt
+                            && character.is_some_and(|value| value.eq_ignore_ascii_case("p"))))
+                        && !ui.get_rename_editing() =>
+                    {
+                        ui.invoke_open_command_palette();
                         true
                     }
                     _ if ((control
@@ -15224,7 +15825,8 @@ fn start_shell_menu_event_pump(
                                     }
                                     refresh_all_windows(&state, RefreshRegions::CONTENT);
                                 }
-                                QuickMenuScope::SidebarBackground => {}
+                                QuickMenuScope::SidebarBackground
+                                | QuickMenuScope::CommandPalette => {}
                             }
                         }
                         let _ =

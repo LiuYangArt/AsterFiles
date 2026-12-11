@@ -638,3 +638,81 @@ fn issue_203_toast_banner_action_and_dismiss_are_accessible() {
     dismiss.invoke_accessible_default_action();
     assert_eq!(dismissed.get(), 1);
 }
+
+#[test]
+fn issue_205_context_badge_search_exit_and_selection_action_bar_are_accessible() {
+    use crate::app::{AppWindow, UiTexts};
+    use crate::i18n::{Language, Texts};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_active_is_home(false);
+    ui.set_active_is_settings(false);
+    ui.set_location_context_kind(5);
+    ui.set_location_context_label("Search".into());
+    ui.set_search_results_mode(true);
+    ui.set_search_scope_badge_text("Scope: work · Recursive".into());
+    ui.set_selected_count(1);
+    ui.set_selected_count_label("1 selected".into());
+
+    let exited = Rc::new(Cell::new(0));
+    let exited_flag = exited.clone();
+    ui.on_exit_search(move || exited_flag.set(exited_flag.get() + 1));
+
+    let opened_loc = Rc::new(Cell::new(0));
+    let opened_loc_flag = opened_loc.clone();
+    ui.on_open_selected_file_location(move || opened_loc_flag.set(opened_loc_flag.get() + 1));
+
+    let renamed = Rc::new(Cell::new(0));
+    let renamed_flag = renamed.clone();
+    ui.on_begin_rename(move || renamed_flag.set(renamed_flag.get() + 1));
+
+    let badge = by_id(&ui, "address-context-badge");
+    assert_eq!(badge.accessible_label().as_deref(), Some("Search"));
+    assert!(
+        badge.size().width > 0.0 && badge.size().width < 200.0,
+        "address context badge should wrap its text, got width {}",
+        badge.size().width
+    );
+    by_id(&ui, "search-scope-exit").invoke_accessible_default_action();
+    assert_eq!(exited.get(), 1);
+    by_id(&ui, "action-bar-open-location").invoke_accessible_default_action();
+    assert_eq!(opened_loc.get(), 1);
+    by_id(&ui, "action-bar-rename").invoke_accessible_default_action();
+    assert_eq!(renamed.get(), 1);
+    assert_eq!(
+        by_id(&ui, "action-bar-copy").accessible_label().as_deref(),
+        Some("Copy")
+    );
+    assert_eq!(
+        by_id(&ui, "action-bar-cut").accessible_label().as_deref(),
+        Some("Cut")
+    );
+    assert_eq!(
+        by_id(&ui, "action-bar-delete")
+            .accessible_label()
+            .as_deref(),
+        Some("Delete")
+    );
+    assert_eq!(
+        by_id(&ui, "action-bar-more").accessible_label().as_deref(),
+        Some("More")
+    );
+
+    ui.set_selection_action_bar_enabled(false);
+    assert!(
+        ui.root_element()
+            .query_descendants()
+            .find_all()
+            .into_iter()
+            .all(|element| element.accessible_id().as_deref() != Some("action-bar-copy")),
+        "selection action bar must hide when disabled in settings"
+    );
+}

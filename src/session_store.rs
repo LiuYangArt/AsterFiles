@@ -23,7 +23,8 @@ use crate::{
 #[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-const MAGIC: &[u8; 6] = b"ASTF18";
+const MAGIC: &[u8; 6] = b"ASTF19";
+const LEGACY_MAGIC_V18: &[u8; 6] = b"ASTF18";
 pub const DEFAULT_QUICK_MENU_BACKDROP_OPACITY: u8 = 85;
 const MAX_TABS: usize = 1_024;
 const MAX_WINDOWS: usize = 128;
@@ -134,6 +135,7 @@ pub struct SessionState {
     pub new_tab_opens_home: bool,
     pub quick_menu_backdrop: bool,
     pub quick_menu_backdrop_opacity: u8,
+    pub selection_action_bar_enabled: bool,
     pub sidebar_visibility: SidebarVisibility,
     pub network_locations: Vec<NetworkLocation>,
     pub network_devices: Vec<NetworkDeviceTarget>,
@@ -233,10 +235,16 @@ impl SessionState {
             new_tab_opens_home,
             quick_menu_backdrop,
             quick_menu_backdrop_opacity,
+            selection_action_bar_enabled: true,
             sidebar_visibility,
             network_locations,
             network_devices,
         })
+    }
+
+    pub fn with_selection_action_bar(mut self, enabled: bool) -> Self {
+        self.selection_action_bar_enabled = enabled;
+        self
     }
 }
 
@@ -463,7 +471,8 @@ fn encode(state: &SessionState) -> io::Result<Vec<u8>> {
         state.sidebar_visibility,
         state.network_locations.clone(),
         state.network_devices.clone(),
-    )?;
+    )?
+    .with_selection_action_bar(state.selection_action_bar_enabled);
     let mut bytes = Vec::new();
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&(state.windows.len() as u32).to_le_bytes());
@@ -486,6 +495,7 @@ fn encode(state: &SessionState) -> io::Result<Vec<u8>> {
     bytes.push(u8::from(state.new_tab_opens_home));
     bytes.push(u8::from(state.quick_menu_backdrop));
     bytes.push(state.quick_menu_backdrop_opacity);
+    bytes.push(u8::from(state.selection_action_bar_enabled));
     bytes.push(state.sidebar_visibility.storage_bits());
     bytes.extend_from_slice(&(state.network_locations.len() as u32).to_le_bytes());
     for location in &state.network_locations {
@@ -537,9 +547,14 @@ fn encode(state: &SessionState) -> io::Result<Vec<u8>> {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SessionState> {
-    if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+    if bytes.len() < MAGIC.len() {
         return Err(invalid_data("invalid AsterFiles session"));
     }
+    let has_selection_action_bar = match &bytes[..MAGIC.len()] {
+        magic if magic == MAGIC => true,
+        magic if magic == LEGACY_MAGIC_V18 => false,
+        _ => return Err(invalid_data("invalid AsterFiles session")),
+    };
     let mut offset = MAGIC.len();
     let window_count = read_u32(bytes, &mut offset)? as usize;
     if window_count == 0 || window_count > MAX_WINDOWS {
@@ -580,6 +595,11 @@ fn decode(bytes: &[u8]) -> io::Result<SessionState> {
     if quick_menu_backdrop_opacity > 100 {
         return Err(invalid_data("invalid quick-menu backdrop opacity"));
     }
+    let selection_action_bar_enabled = if has_selection_action_bar {
+        read_bool(bytes, &mut offset, "invalid selection action bar setting")?
+    } else {
+        true
+    };
     let sidebar_visibility = SidebarVisibility::from_storage_bits(read_u8(bytes, &mut offset)?)
         .ok_or_else(|| invalid_data("invalid sidebar visibility setting"))?;
     let network_location_count = read_u32(bytes, &mut offset)? as usize;
@@ -656,6 +676,7 @@ fn decode(bytes: &[u8]) -> io::Result<SessionState> {
         network_locations,
         network_devices,
     )
+    .map(|session| session.with_selection_action_bar(selection_action_bar_enabled))
 }
 
 fn network_device_id(path: &Path) -> NetworkDeviceId {
@@ -1377,7 +1398,7 @@ mod tests {
         state.search_view.view_mode = ViewMode::Icons(120);
         state.directory_views[0].1.view_mode = ViewMode::Icons(184);
         let bytes = encode(&state).unwrap();
-        assert_eq!(&bytes[..6], b"ASTF18");
+        assert_eq!(&bytes[..6], b"ASTF19");
         assert_eq!(decode(&bytes).unwrap(), state);
     }
 

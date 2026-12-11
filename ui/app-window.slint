@@ -38,6 +38,8 @@ export component AppWindow inherits Window {
 
     in property <image> current-location-icon <=> navigation.current-location-icon;
     in property <bool> current-location-is-drive <=> navigation.current-location-is-drive;
+    in property <int> location-context-kind <=> navigation.location-context-kind; in property <string> location-context-label <=> navigation.location-context-label;
+    in property <string> search-scope-badge-text: ""; in property <string> selected-count-label: "";
     in-out property <string> address-input <=> navigation.address-input;
     in property <bool> address-editing <=> navigation.address-editing;
     in property <bool> search-mode <=> navigation.search-mode;
@@ -206,7 +208,7 @@ export component AppWindow inherits Window {
     in property <int> language-mode: 0;
     in property <bool> show-hidden-files: true;
     in property <bool> show-system-files: false;
-    in property <bool> quick-menu-backdrop: true;
+    in property <bool> quick-menu-backdrop: true; in property <bool> selection-action-bar-enabled: true;
     in property <float> quick-menu-backdrop-opacity: 85;
     in property <bool> active-is-settings <=> navigation.active-is-settings;
     in property <bool> active-is-home <=> navigation.active-is-home;
@@ -235,6 +237,7 @@ export component AppWindow inherits Window {
     callback request-search-position(float);
     callback request-folder-size-range(float, float);
     callback begin-search <=> navigation.begin-search;
+    callback exit-search(); callback open-command-palette(); callback open-selected-file-location(); callback open-selection-more-menu(float, float);
     callback toggle-search-depth <=> navigation.toggle-search-depth;
 
     callback cancel-address-edit <=> navigation.cancel-address-edit;
@@ -328,7 +331,7 @@ export component AppWindow inherits Window {
     callback change-file-visibility(bool, bool);
     callback change-file-list-quick-search(bool);
     callback change-new-tab-opens-home(bool);
-    callback change-quick-menu-backdrop(bool);
+    callback change-quick-menu-backdrop(bool); callback change-selection-action-bar-enabled(bool);
     callback change-quick-menu-backdrop-opacity(float);
     callback enable-folder-integration();
     callback repair-folder-integration();
@@ -690,7 +693,8 @@ export component AppWindow inherits Window {
                     sort-descending: root.sort-descending;
                     sort-field: root.sort-field;
                     start-everything() => { root.start-everything(); }
-                    status-text: root.status-text;
+                    status-text: root.status-text; toast-visible: root.toast-visible; selection-action-bar-enabled: root.selection-action-bar-enabled; selected-count: root.selected-count; selected-count-label: root.selected-count-label; search-scope-badge-text: root.search-scope-badge-text;
+                    exit-search() => { root.exit-search(); } open-selected-file-location() => { root.open-selected-file-location(); } copy-selection(cut) => { root.copy-selection(cut); } begin-rename() => { root.begin-rename(); } request-delete(permanent) => { root.request-delete(permanent); } open-selection-more-menu(x, y) => { root.open-selection-more-menu(x, y); }
                     suppress-column-click <=> root.suppress-column-click;
                     toggle-home-section(p0) => { root.toggle-home-section(p0); }
                     update-column-drag(p0, p1, p2, p3, p4, p5) => { return root.update-column-drag(p0, p1, p2, p3, p4, p5); }
@@ -707,7 +711,7 @@ export component AppWindow inherits Window {
                 change-file-visibility(p0, p1) => { root.change-file-visibility(p0, p1); }
                 change-language(p0) => { root.change-language(p0); }
                 change-new-tab-opens-home(p0) => { root.change-new-tab-opens-home(p0); }
-                change-quick-menu-backdrop(p0) => { root.change-quick-menu-backdrop(p0); }
+                change-quick-menu-backdrop(p0) => { root.change-quick-menu-backdrop(p0); } change-selection-action-bar-enabled(p0) => { root.change-selection-action-bar-enabled(p0); }
                 change-quick-menu-backdrop-opacity(p0) => { root.change-quick-menu-backdrop-opacity(p0); }
                 change-theme(p0) => { root.change-theme(p0); }
                 debug-tools-enabled: root.debug-tools-enabled;
@@ -727,7 +731,7 @@ export component AppWindow inherits Window {
                 language-mode: root.language-mode;
                 minimal: root.minimal;
                 new-tab-opens-home: root.new-tab-opens-home;
-                quick-menu-backdrop: root.quick-menu-backdrop;
+                quick-menu-backdrop: root.quick-menu-backdrop; selection-action-bar-enabled: root.selection-action-bar-enabled;
                 quick-menu-backdrop-opacity: root.quick-menu-backdrop-opacity;
                 repair-folder-integration() => { root.repair-folder-integration(); }
                 repair-win-e-integration() => { root.repair-win-e-integration(); }

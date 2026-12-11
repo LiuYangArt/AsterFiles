@@ -26,6 +26,8 @@ export component NavigationBar inherits Rectangle {
     in property <bool> compact;
     in property <image> current-location-icon;
     in property <bool> current-location-is-drive: false;
+    in property <int> location-context-kind: 0;
+    in property <string> location-context-label: "";
     callback dismiss-address-edit();
     callback end-address-drag();
     in property <[HistoryRow]> forward-history;
@@ -142,8 +144,48 @@ export component NavigationBar inherits Rectangle {
                         }
                     }
                     TouchArea { x: 28px; width: max(0px, parent.width - 28px); mouse-cursor: text; clicked => { root.begin-search(); } }
+                    private property <length> context-badge-slot: root.location-context-kind > 0 && root.location-context-label != "" ? (context-badge.width + 6px) : 0px;
+                    context-badge := Rectangle {
+                        visible: root.location-context-kind > 0 && root.location-context-label != "";
+                        x: 28px;
+                        y: (parent.height - self.height) / 2;
+                        width: context-badge-layout.preferred-width;
+                        height: 20px;
+                        border-radius: 4px;
+                        background: root.location-context-kind == 5
+                            ? VisualStyle.selection
+                            : root.location-context-kind == 2
+                            ? (VisualStyle.dark-theme ? #1e3649 : #e4f1fb)
+                            : root.location-context-kind == 3
+                            ? (VisualStyle.dark-theme ? #2e264a : #eeeaff)
+                            : root.location-context-kind == 4
+                            ? (VisualStyle.dark-theme ? #42331b : #fcf0dc)
+                            : (VisualStyle.dark-theme ? #32363d : #eef1f6);
+                        accessible-role: text;
+                        accessible-id: "address-context-badge";
+                        accessible-label: root.location-context-label;
+                        context-badge-layout := HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Text {
+                                text: root.location-context-label;
+                                color: root.location-context-kind == 5
+                                    ? VisualStyle.accent
+                                    : root.location-context-kind == 2
+                                    ? (VisualStyle.dark-theme ? #7cc4ff : #145c9e)
+                                    : root.location-context-kind == 3
+                                    ? (VisualStyle.dark-theme ? #b8a4ff : #5842b8)
+                                    : root.location-context-kind == 4
+                                    ? (VisualStyle.dark-theme ? #f5c16c : #9a5b00)
+                                    : VisualStyle.text-secondary;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                     breadcrumb-strip := Rectangle {
-                        x: 28px; y: 3px; width: max(0px, parent.width - 54px); height: 30px;
+                        x: 28px + context-badge-slot; y: 3px; width: max(0px, parent.width - 54px - context-badge-slot); height: 30px;
                         clip: true;
                         for crumb in root.breadcrumbs: BreadcrumbButton {
                             x: crumb.offset * 1px; width: crumb.extent * 1px;

@@ -141,6 +141,10 @@ impl UndoHistory {
     pub const MAX_ENTRIES: usize = 32;
     pub const MAX_SNAPSHOT_ITEMS: usize = 100_000;
 
+    pub fn can_undo(&self) -> bool {
+        !self.entries.is_empty() && self.in_progress.is_none()
+    }
+
     pub fn push(&mut self, entry: UndoEntry) {
         let snapshot_items = entry
             .items

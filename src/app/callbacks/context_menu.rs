@@ -32,6 +32,7 @@ pub(super) fn wire_open(
         }
         drop(app);
         if let Ok(mut menu) = quick_menu_for_entry.lock() {
+            menu.command_palette = false;
             menu.active_quick_access_path = quick_access_path;
         }
         let remote = state_for_entry_menu
@@ -58,6 +59,124 @@ pub(super) fn wire_open(
                     false,
                 );
             }
+        }
+    });
+
+    let weak_for_palette = ui.as_weak();
+    let state_for_palette = state.clone();
+    let quick_menu_for_palette = quick_menu.clone();
+    ui.on_open_command_palette(move || {
+        let Some(ui) = weak_for_palette.upgrade() else {
+            return;
+        };
+        let (key, language, rows) = {
+            let app = state_for_palette
+                .lock()
+                .expect("app state mutex is not poisoned");
+            let tab_id = app.active_window_state().active_tab;
+            let navigation_request = app.active().latest_request();
+            let can_paste = app.clipboard_has_files
+                || app
+                    .active()
+                    .visible_location()
+                    .and_then(NavigationLocation::webdav_place)
+                    .is_some_and(|place| webdav_ui::can_paste_into_remote(&app, place));
+            (
+                QuickMenuKey {
+                    window_id: state_for_palette.window_id,
+                    tab_id,
+                    navigation_request,
+                    scope: QuickMenuScope::CommandPalette,
+                },
+                app.language,
+                command_palette_rows(&app, can_paste),
+            )
+        };
+        if let Ok(mut menu) = quick_menu_for_palette.lock() {
+            menu.command_palette = true;
+            menu.identity = None;
+            menu.built_in_key = Some(key);
+            menu.active_sidebar_target = None;
+            menu.active_network_location = None;
+            menu.active_quick_access_path = None;
+            menu.language = Some(language);
+            menu.built_in_rows = rows.clone();
+            menu.all_rows = rows;
+            menu.built_in_submenu_rows.clear();
+            menu.submenu_rows.clear();
+            menu.submenu_history.clear();
+            menu.view.search_query.clear();
+            menu.view.shell_loading = false;
+            menu.view.submenu_open = false;
+            menu.view.submenu_loading = false;
+        }
+        let anchor_x = ((ui.get_layout_width() - 320.0) / 2.0).max(16.0);
+        let anchor_y = 64.0;
+        ui.set_context_menu_anchor_x(anchor_x);
+        ui.set_context_menu_anchor_y(anchor_y);
+        project_filtered_context_menu(&ui, &quick_menu_for_palette, "");
+        ui.set_context_menu_open(true);
+        if let Some(window_id) = window_id_for_ui(&ui) {
+            update_root_popup_projection(window_id);
+            open_quick_menu_popup(window_id, anchor_x, anchor_y);
+        }
+    });
+
+    let weak_for_more = ui.as_weak();
+    ui.on_open_selection_more_menu(move |x, y| {
+        if let Some(ui) = weak_for_more.upgrade() {
+            ui.invoke_show_entry_menu(-1, x, y);
+        }
+    });
+
+    let weak_for_open_loc = ui.as_weak();
+    let state_for_open_loc = state.clone();
+    let dir_for_open_loc = workers.directory.clone();
+    let net_for_open_loc = workers.network_directory.clone();
+    ui.on_open_selected_file_location(move || {
+        let target = state_for_open_loc.lock().ok().and_then(|app| {
+            let tab = app.active();
+            let paths = selected_paths_for_tab(tab);
+            (paths.len() == 1).then(|| {
+                (
+                    state_for_open_loc.window_id,
+                    tab.id,
+                    paths.into_iter().next().unwrap(),
+                    app.language,
+                )
+            })
+        });
+        let Some((window_id, origin_tab_id, path, language)) = target else {
+            return;
+        };
+        let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            if let Ok(mut app) = state_for_open_loc.lock()
+                && let Some(tab) = app.tab_mut(origin_tab_id)
+            {
+                tab.error = Some(format!(
+                    "reveal_target_missing:{}",
+                    Texts::new(language).no_parent_location()
+                ));
+            }
+            if let Some(ui) = weak_for_open_loc.upgrade() {
+                refresh_regions(&ui, &state_for_open_loc, RefreshRegions::STATUS);
+            }
+            return;
+        };
+        submit_reveal_navigation(
+            &dir_for_open_loc,
+            &net_for_open_loc,
+            &state_for_open_loc,
+            window_id,
+            origin_tab_id,
+            parent.to_path_buf(),
+            path,
+        );
+        if let Some(ui) = weak_for_open_loc.upgrade() {
+            refresh_regions(&ui, &state_for_open_loc, RefreshRegions::CONTENT);
         }
     });
 
@@ -106,6 +225,7 @@ pub(super) fn wire_open(
         };
         let remote_location = matches!(resolved.destination, SidebarDestination::WebDav(_));
         if let Ok(mut menu) = quick_menu_for_sidebar.lock() {
+            menu.command_palette = false;
             menu.identity = None;
             menu.active_sidebar_target = Some(resolved.clone());
             menu.active_network_location = resolved.network_location_id;
@@ -185,6 +305,7 @@ pub(super) fn wire_open(
             scope: QuickMenuScope::SidebarBackground,
         };
         if let Ok(mut menu) = quick_menu_for_sidebar_background.lock() {
+            menu.command_palette = false;
             menu.identity = None;
             menu.built_in_key = Some(key);
             menu.active_sidebar_target = None;
@@ -373,6 +494,7 @@ fn project_webdav_context_menu(
         })
         .unwrap_or_else(|| (Language::Chinese, Vec::new()));
     if let Ok(mut menu) = quick_menu.lock() {
+        menu.command_palette = false;
         menu.identity = None;
         menu.built_in_key = None;
         menu.active_sidebar_target = None;
@@ -777,6 +899,15 @@ pub(super) fn build_command_invoker(
                     .and_then(|key| match key.scope {
                         QuickMenuScope::Content { paths, .. } if paths.len() == 1 => {
                             Some((key.window_id, key.tab_id, paths.into_iter().next()?))
+                        }
+                        QuickMenuScope::CommandPalette => {
+                            state_for_context_command.lock().ok().and_then(|app| {
+                                let tab = app.tab(key.tab_id)?;
+                                let paths = selected_paths_for_tab(tab);
+                                (paths.len() == 1).then(|| {
+                                    (key.window_id, key.tab_id, paths.into_iter().next().unwrap())
+                                })
+                            })
                         }
                         _ => None,
                     });
@@ -1469,6 +1600,128 @@ pub(super) fn build_command_invoker(
                             layout.visible[index] = !layout.visible[index]
                         });
                     }
+                }
+            }
+            CMD_PALETTE_NEW_TAB => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_new_tab();
+                }
+            }
+            CMD_PALETTE_CLOSE_TAB => {
+                if let Some(ui) = weak.upgrade() {
+                    let active_tab = state_for_context_command
+                        .lock()
+                        .ok()
+                        .map(|app| app.active_window_state().active_tab.0 as i32);
+                    if let Some(tab_id) = active_tab {
+                        ui.invoke_close_tab(tab_id);
+                    }
+                }
+            }
+            CMD_PALETTE_RESTORE_TAB => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_restore_tab();
+                }
+            }
+            CMD_PALETTE_GO_HOME => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_navigate_sidebar(-1);
+                }
+            }
+            CMD_PALETTE_NAVIGATE_UP => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_navigate_up();
+                }
+            }
+            CMD_PALETTE_NAVIGATE_BACK => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_navigate_back();
+                }
+            }
+            CMD_PALETTE_NAVIGATE_FORWARD => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_navigate_forward();
+                }
+            }
+            CMD_PALETTE_FOCUS_SEARCH => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_begin_search();
+                }
+            }
+            CMD_PALETTE_EXIT_SEARCH => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_exit_search();
+                }
+            }
+            CMD_PALETTE_OPEN_SETTINGS => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_open_settings();
+                }
+            }
+            CMD_PALETTE_TOGGLE_HIDDEN => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_toggle_hidden_files();
+                }
+            }
+            CMD_PALETTE_TOGGLE_SELECTION_BAR => {
+                let next_enabled = state_for_context_command
+                    .lock()
+                    .ok()
+                    .map(|app| !app.selection_action_bar_enabled)
+                    .unwrap_or(true);
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_change_selection_action_bar_enabled(next_enabled);
+                }
+            }
+            CMD_PALETTE_THEME_SYSTEM | CMD_PALETTE_THEME_LIGHT | CMD_PALETTE_THEME_DARK => {
+                let mode = match command {
+                    CMD_PALETTE_THEME_LIGHT => 1,
+                    CMD_PALETTE_THEME_DARK => 2,
+                    _ => 0,
+                };
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_change_theme(mode);
+                }
+            }
+            CMD_PALETTE_TOGGLE_LANGUAGE => {
+                let next_language = state_for_context_command
+                    .lock()
+                    .ok()
+                    .map(|app| {
+                        if app.language == Language::Chinese {
+                            1
+                        } else {
+                            0
+                        }
+                    })
+                    .unwrap_or(0);
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_change_language(next_language);
+                }
+            }
+            CMD_PALETTE_OPEN_OPERATIONS => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_open_operation_window();
+                }
+            }
+            CMD_PALETTE_UNDO => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_request_undo();
+                }
+            }
+            CMD_PALETTE_COPY_PATH => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_copy_selected_paths();
+                }
+            }
+            CMD_PALETTE_PERMANENT_DELETE => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_request_delete(true);
+                }
+            }
+            CMD_PALETTE_PROPERTIES => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_open_selected_properties();
                 }
             }
             command if command >= SHELL_CONTEXT_COMMAND_BASE => {

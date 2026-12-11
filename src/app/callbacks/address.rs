@@ -171,6 +171,22 @@ pub(super) fn wire_search(ui: &AppWindow, state: &WindowSessions, workers: &Work
         }
     });
 
+    let weak_for_exit = ui.as_weak();
+    let state_for_exit = state.clone();
+    ui.on_exit_search(move || {
+        let mut app = state_for_exit
+            .lock()
+            .expect("app state mutex is not poisoned");
+        let tab_id = app.active_window_state().active_tab;
+        if let Some(tab) = app.active_window_state_mut().tabs.get_mut(&tab_id) {
+            tab.cancel_address_edit();
+        }
+        drop(app);
+        if let Some(ui) = weak_for_exit.upgrade() {
+            refresh_ui(&ui, &state_for_exit);
+        }
+    });
+
     let weak = ui.as_weak();
     let state_for_next_search_page = state.clone();
     let everything_for_next_search_page = everything_sender.clone();

@@ -80,6 +80,14 @@ pub(super) fn wire_settings(
         refresh_all_windows(&state_for_menu_backdrop, RefreshRegions::SETTINGS);
     });
 
+    let state_for_selection_bar = state.clone();
+    ui.on_change_selection_action_bar_enabled(move |enabled| {
+        if let Ok(mut app) = state_for_selection_bar.lock() {
+            app.selection_action_bar_enabled = enabled;
+        }
+        refresh_all_windows(&state_for_selection_bar, RefreshRegions::SETTINGS);
+    });
+
     let state_for_menu_opacity = state.clone();
     ui.on_change_quick_menu_backdrop_opacity(move |opacity| {
         if let Ok(mut app) = state_for_menu_opacity.lock() {
