@@ -115,10 +115,16 @@ export component AddressEditor inherits Rectangle {
     in property <bool> depth-enabled: false;
     in property <bool> recursive: true;
     in property <string> depth-label;
+    in property <int> intent-kind: 0;
+    in property <string> intent-label: "";
+    in property <bool> has-completions: false;
     callback accepted(string);
     callback changed(string);
     callback cancelled();
     callback toggle-depth();
+    callback completion-next();
+    callback completion-prev();
+    callback completion-complete();
 
     public function focus-at-end() {
         editor.focus();
@@ -161,9 +167,11 @@ export component AddressEditor inherits Rectangle {
         accessible-action-default => { if root.depth-enabled { root.toggle-depth(); } }
     }
 
+    private property <length> intent-slot: root.intent-label != "" ? intent-pill.width + 6px : 0px;
+
     editor := TextInput {
         x: 32px;
-        width: parent.width - 70px;
+        width: max(40px, parent.width - 70px - intent-slot);
         height: parent.height;
         text <=> root.text;
         color: VisualStyle.text-primary;
@@ -182,7 +190,19 @@ export component AddressEditor inherits Rectangle {
                 root.cancelled();
                 return accept;
             }
+            if event.text == Key.DownArrow && root.has-completions {
+                root.completion-next();
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.has-completions {
+                root.completion-prev();
+                return accept;
+            }
             if event.text == Key.Tab && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                if root.has-completions {
+                    root.completion-complete();
+                    return accept;
+                }
                 if root.depth-enabled {
                     root.toggle-depth();
                     return accept;
@@ -191,6 +211,32 @@ export component AddressEditor inherits Rectangle {
             }
             return reject;
         }
+    }
+
+    intent-pill := Rectangle {
+        visible: root.intent-label != "";
+        x: parent.width - 34px - self.width;
+        y: (parent.height - self.height) / 2;
+        width: self.visible ? intent-layout.preferred-width : 0px;
+        height: 22px;
+        border-radius: 4px;
+        border-width: root.intent-kind == 1 ? 1px : 0px;
+        border-color: VisualStyle.border;
+        background: root.intent-kind >= 2 ? VisualStyle.selection : VisualStyle.surface-subtle;
+        intent-layout := HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            Text {
+                text: root.intent-label;
+                color: root.intent-kind >= 2 ? VisualStyle.accent : VisualStyle.text-secondary;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        accessible-role: AccessibleRole.text;
+        accessible-id: "address-intent-pill";
+        accessible-label: root.intent-label;
     }
 
     Rectangle {

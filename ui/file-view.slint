@@ -8,6 +8,7 @@ import { DetailsList } from "details-list.slint";
 import { FileGrid } from "file-grid.slint";
 import { FileHeader } from "file-header.slint";
 import { HomePage } from "home-page.slint";
+import { InPageFilterBar } from "filter-bar.slint";
 
 export component FileView inherits Rectangle {
     in property <string> accessibility-context;
@@ -91,6 +92,9 @@ export component FileView inherits Rectangle {
     callback expand-search-subfolders();
     callback switch-search-global();
     callback cancel-loading();
+    in property <bool> in-page-filter-active: false; in-out property <string> in-page-filter-text: ""; in property <string> in-page-filter-count: ""; in property <bool> in-page-filter-can-subfolders: true; in property <int> in-page-filter-focus-generation: 0;
+    in-out property <bool> in-page-filter-focused: false;
+    callback in-page-filter-changed(string); callback clear-in-page-filter(); callback escalate-in-page-filter-subfolders(); callback escalate-in-page-filter-global(); callback focus-file-list-from-filter();
     in property <bool> minimal;
     callback navigate-home-item(string);
     in-out property <length> normal-created-width;
@@ -495,7 +499,7 @@ export component FileView inherits Rectangle {
                         StandaloneActionButton { width: 132px; accessible-id: "loading-cancel-button"; label: UiTexts.values.text-cancel-loading; clicked => { root.cancel-loading(); } }
                     }
                 }
-                if root.page-state == 3 && !root.search-results-mode: VerticalLayout {
+                if root.page-state == 3 && !root.search-results-mode && !root.in-page-filter-active: VerticalLayout {
                     alignment: center; spacing: 10px;
                     HorizontalLayout { alignment: center; Image { width: 42px; height: 42px; source: IconMap.file-folder; opacity: 0.65; } }
                     Text { text: UiTexts.values.text-empty-folder; color: VisualStyle.text-primary; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
@@ -504,6 +508,17 @@ export component FileView inherits Rectangle {
                         alignment: center; spacing: 8px;
                         StandaloneActionButton { width: 132px; accessible-id: "empty-create-folder"; label: UiTexts.values.text-new-folder; clicked => { root.create-default-folder(); } }
                         if root.can-paste-directory: StandaloneActionButton { width: 104px; accessible-id: "empty-paste"; label: UiTexts.values.text-action-paste; clicked => { root.paste-files(); } }
+                    }
+                }
+                if root.page-state == 3 && !root.search-results-mode && root.in-page-filter-active: VerticalLayout {
+                    alignment: center; spacing: 10px;
+                    Text { text: UiTexts.values.text-no-filter-matches; color: VisualStyle.text-primary; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                    Text { text: UiTexts.values.text-no-filter-matches-hint; color: VisualStyle.text-secondary; font-size: 12px; horizontal-alignment: center; }
+                    HorizontalLayout {
+                        alignment: center; spacing: 8px;
+                        if root.in-page-filter-can-subfolders: StandaloneActionButton { width: 148px; accessible-id: "filter-empty-subfolders"; label: UiTexts.values.text-expand-subfolders; clicked => { root.escalate-in-page-filter-subfolders(); } }
+                        StandaloneActionButton { width: 148px; accessible-id: "filter-empty-global"; label: UiTexts.values.text-switch-global-search; clicked => { root.escalate-in-page-filter-global(); } }
+                        StandaloneActionButton { width: 112px; accessible-id: "filter-empty-clear"; label: UiTexts.values.text-clear-filter; clicked => { root.clear-in-page-filter(); } }
                     }
                 }
                 if root.page-state == 3 && root.search-results-mode: VerticalLayout {
@@ -538,6 +553,14 @@ export component FileView inherits Rectangle {
                             if root.show-error-back: StandaloneActionButton { width: 120px; accessible-id: "error-page-back"; label: UiTexts.values.text-back; clicked => { root.back-from-error-page(); } }
                         }
                     }
+                }
+
+                filter-bar := InPageFilterBar {
+                    visible: root.in-page-filter-active && !root.active-is-home && !root.search-results-mode;
+                    x: max(12px, parent.width - self.width - 20px); y: 8px; z: 93;
+                    text <=> root.in-page-filter-text; count-label: root.in-page-filter-count; can-search-subfolders: root.in-page-filter-can-subfolders; focus-generation: root.in-page-filter-focus-generation;
+                    changed input-focused => { root.in-page-filter-focused = self.input-focused; }
+                    changed(value) => { root.in-page-filter-changed(value); } clear-filter => { root.clear-in-page-filter(); } escalate-subfolders => { root.escalate-in-page-filter-subfolders(); } escalate-global => { root.escalate-in-page-filter-global(); } move-focus-to-list => { root.focus-file-list-from-filter(); }
                 }
 
                 if root.selection-action-bar-enabled && root.selected-count > 0 && !root.rename-editing && root.page-state < 5: selection-action-bar := Rectangle {

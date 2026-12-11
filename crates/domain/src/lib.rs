@@ -722,6 +722,8 @@ pub struct TabSession {
     pub search_scope: SearchScope,
     pub search_depth: SearchDepth,
     pub search_query: String,
+    pub in_page_filter: String,
+    pub in_page_filter_open: bool,
     pub page_source: PageSource,
     pub search_state: SearchState,
     pub search_total: Option<u32>,
@@ -767,6 +769,8 @@ impl TabSession {
             search_scope: SearchScope::Global,
             search_depth: SearchDepth::Recursive,
             search_query: String::new(),
+            in_page_filter: String::new(),
+            in_page_filter_open: false,
             page_source: PageSource::Directory,
             search_state: SearchState::Waiting,
             search_total: None,
@@ -906,6 +910,8 @@ impl TabSession {
             search_scope: SearchScope::Global,
             search_depth: SearchDepth::Recursive,
             search_query: String::new(),
+            in_page_filter: String::new(),
+            in_page_filter_open: false,
             page_source: PageSource::Directory,
             search_state: SearchState::Waiting,
             search_total: None,
@@ -1094,6 +1100,8 @@ impl TabSession {
     ) -> (RequestId, Arc<AtomicBool>) {
         self.cancel_pending();
         self.latest_request.0 += 1;
+        self.in_page_filter.clear();
+        self.in_page_filter_open = false;
         if self.page_source == PageSource::Directory {
             self.directory_snapshot = Some(DirectorySnapshot {
                 entries: self.entries.clone(),
@@ -1182,6 +1190,8 @@ impl TabSession {
     ) -> (RequestId, Arc<AtomicBool>) {
         self.cancel_pending();
         self.latest_request.0 += 1;
+        self.in_page_filter.clear();
+        self.in_page_filter_open = false;
         crate::operation_audit::record(
             "navigation",
             format!(
@@ -1923,6 +1933,39 @@ impl TabSession {
         } else {
             self.entries.clone()
         }
+    }
+
+    pub fn set_in_page_filter(&mut self, query: String) -> bool {
+        let changed = self.in_page_filter != query || !self.in_page_filter_open;
+        self.in_page_filter = query;
+        self.in_page_filter_open = true;
+        changed
+    }
+
+    pub fn clear_in_page_filter(&mut self) -> bool {
+        let changed = !self.in_page_filter.is_empty() || self.in_page_filter_open;
+        self.in_page_filter.clear();
+        self.in_page_filter_open = false;
+        changed
+    }
+
+    pub fn has_in_page_filter(&self) -> bool {
+        self.page_source == PageSource::Directory && !self.in_page_filter.trim().is_empty()
+    }
+
+    pub fn filtered_entries_snapshot(&self) -> Arc<Vec<FileEntry>> {
+        let needle = self.in_page_filter.trim();
+        if self.page_source != PageSource::Directory || needle.is_empty() {
+            return self.visible_entries_snapshot();
+        }
+        let needle_lower = needle.to_lowercase();
+        let source = self.visible_entries_snapshot();
+        let matched = source
+            .iter()
+            .filter(|entry| entry.display_name.to_lowercase().contains(&needle_lower))
+            .cloned()
+            .collect::<Vec<_>>();
+        Arc::new(matched)
     }
 
     pub fn visible_entries(&self) -> &[FileEntry] {

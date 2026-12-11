@@ -12,7 +12,8 @@ pub fn normalize_address_path(input: &str) -> PathBuf {
         .strip_prefix('"')
         .and_then(|value| value.strip_suffix('"'))
         .unwrap_or(trimmed);
-    let expanded = expand_environment_strings(OsStr::new(unquoted));
+    let home_expanded = expand_home_tilde(unquoted);
+    let expanded = expand_environment_strings(&home_expanded);
     let mut wide = expanded.encode_wide().collect::<Vec<_>>();
     for unit in &mut wide {
         if *unit == u16::from(b'/') {
@@ -21,6 +22,41 @@ pub fn normalize_address_path(input: &str) -> PathBuf {
     }
     repair_drive_root_argv(&mut wide);
     PathBuf::from(OsString::from_wide(&wide))
+}
+
+fn expand_home_tilde(input: &str) -> OsString {
+    if input == "~" {
+        return user_home_dir().unwrap_or_else(|| OsString::from(input));
+    }
+    if let Some(rest) = input
+        .strip_prefix("~/")
+        .or_else(|| input.strip_prefix("~\\"))
+        && let Some(mut home) = user_home_dir()
+    {
+        if !rest.is_empty() {
+            let needs_sep = !home
+                .encode_wide()
+                .last()
+                .is_some_and(|ch| ch == u16::from(b'\\') || ch == u16::from(b'/'));
+            if needs_sep {
+                home.push("\\");
+            }
+            home.push(rest);
+        }
+        return home;
+    }
+    OsString::from(input)
+}
+
+fn user_home_dir() -> Option<OsString> {
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        return Some(profile);
+    }
+    let drive = std::env::var_os("HOMEDRIVE").filter(|value| !value.is_empty())?;
+    let path = std::env::var_os("HOMEPATH").filter(|value| !value.is_empty())?;
+    let mut combined = drive;
+    combined.push(path);
+    Some(combined)
 }
 
 /// Normalize folder paths from Windows Shell / `CommandLineToArgvW` before they become navigation
@@ -278,8 +314,30 @@ mod tests {
         let user_profile = std::env::var_os("USERPROFILE").expect("USERPROFILE is set on Windows");
         assert_eq!(
             normalize_address_path(r"%USERPROFILE%/Documents"),
-            PathBuf::from(user_profile).join("Documents")
+            PathBuf::from(&user_profile).join("Documents")
         );
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            assert_eq!(
+                normalize_address_path(r"%APPDATA%/AsterFiles"),
+                PathBuf::from(appdata).join("AsterFiles")
+            );
+        }
+    }
+
+    #[test]
+    fn issue_207_expands_home_tilde_paths_without_touching_named_tilde_prefixes() {
+        let user_profile = std::env::var_os("USERPROFILE").expect("USERPROFILE is set on Windows");
+        let home = PathBuf::from(&user_profile);
+        assert_eq!(normalize_address_path("~"), home);
+        assert_eq!(
+            normalize_address_path("~/Documents"),
+            home.join("Documents")
+        );
+        assert_eq!(
+            normalize_address_path(r"~\Downloads\sub"),
+            home.join("Downloads").join("sub")
+        );
+        assert_eq!(normalize_address_path("~other"), PathBuf::from("~other"));
     }
 
     #[test]

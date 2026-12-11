@@ -43,9 +43,17 @@ export component NavigationBar inherits Rectangle {
     in property <bool> search-mode: false;
     in property <bool> search-recursive: true;
     in property <bool> search-results-mode: false;
+    in property <int> address-intent-kind: 0;
+    in property <string> address-intent-label: "";
+    in property <bool> address-has-completions: false;
+    callback address-completion-move(int);
+    callback address-completion-complete();
     callback toggle-search-depth();
     callback update-address-drag(float, float);
     in property <Point> window-origin;
+    out property <length> address-bar-left: address-bar.absolute-position.x - root.window-origin.x;
+    out property <length> address-bar-bottom: address-bar.absolute-position.y - root.window-origin.y + address-bar.height + 4px;
+    out property <length> address-bar-width: address-bar.width;
     out property <float> breadcrumb-available-width: breadcrumb-strip.width / 1px;
     changed breadcrumb-available-width => { root.breadcrumb-width-changed(); }
 
@@ -244,7 +252,7 @@ export component NavigationBar inherits Rectangle {
                         accessible-action-default => { root.begin-search(); }
                     }
                 }
-                address-editor := AddressEditor { visible: root.address-editing; x: 4px; y: 2px; width: parent.width - 8px; height: parent.height - 4px; text <=> root.address-input; address-label: root.search-mode ? UiTexts.values.text-parent-path : UiTexts.values.text-address; cancel-label: UiTexts.values.text-cancel-edit; depth-enabled: root.search-mode && root.search-depth-enabled; recursive: root.search-recursive; depth-label: !root.search-depth-enabled ? UiTexts.values.text-search-global-disabled : (root.search-recursive ? UiTexts.values.text-search-recursive : UiTexts.values.text-search-current); changed(value) => { root.address-input-changed(value); } accepted(value) => { root.navigate-path(value); } cancelled => { root.cancel-address-edit(); } focus-lost => { if root.address-editing { root.dismiss-address-edit(); } } toggle-depth => { root.toggle-search-depth(); } }
+                address-editor := AddressEditor { visible: root.address-editing; x: 4px; y: 2px; width: parent.width - 8px; height: parent.height - 4px; text <=> root.address-input; address-label: root.search-mode ? UiTexts.values.text-parent-path : UiTexts.values.text-address; cancel-label: UiTexts.values.text-cancel-edit; depth-enabled: root.search-mode && root.search-depth-enabled; recursive: root.search-recursive; depth-label: !root.search-depth-enabled ? UiTexts.values.text-search-global-disabled : (root.search-recursive ? UiTexts.values.text-search-recursive : UiTexts.values.text-search-current); intent-kind: root.address-intent-kind; intent-label: root.address-intent-label; has-completions: root.address-has-completions; changed(value) => { root.address-input-changed(value); } accepted(value) => { root.navigate-path(value); } cancelled => { root.cancel-address-edit(); } focus-lost => { if root.address-editing { root.dismiss-address-edit(); } } toggle-depth => { root.toggle-search-depth(); } completion-next => { root.address-completion-move(1); } completion-prev => { root.address-completion-move(-1); } completion-complete => { root.address-completion-complete(); } }
             }
 
         }

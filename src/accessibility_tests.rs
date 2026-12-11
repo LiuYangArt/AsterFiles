@@ -888,3 +888,86 @@ fn issue_206_empty_actions_address_hint_operation_details_sidebar_retry_and_sett
         Some("Hide details")
     );
 }
+
+#[test]
+fn issue_207_address_intent_completions_and_in_page_filter_bar_are_accessible() {
+    use crate::app::{AddressCompletionRow, AppWindow, UiTexts};
+    use crate::i18n::{Language, Texts};
+    use slint::{ModelRc, VecModel};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    ui.set_window_width(1180.0);
+    ui.global::<UiTexts>()
+        .set_values(Texts::new(Language::English).ui_texts());
+    ui.set_active_is_home(false);
+    ui.set_active_is_settings(false);
+    ui.set_address_editing(true);
+    ui.set_address_intent_kind(1);
+    ui.set_address_intent_label("Go to folder".into());
+    ui.set_address_completions(ModelRc::new(VecModel::from(vec![AddressCompletionRow {
+        label: "Documents".into(),
+        path: r"C:\Users\Demo\Documents".into(),
+    }])));
+    ui.set_address_completion_index(0);
+
+    let intent_pill = by_id(&ui, "address-intent-pill");
+    assert_eq!(
+        intent_pill.accessible_label().as_deref(),
+        Some("Go to folder")
+    );
+    assert!(
+        intent_pill.size().width > 0.0 && intent_pill.size().width < 200.0,
+        "address intent pill should wrap its text, got width {}",
+        intent_pill.size().width
+    );
+
+    let picked = Rc::new(Cell::new(-1));
+    let picked_flag = picked.clone();
+    ui.on_pick_address_completion(move |index| picked_flag.set(index));
+    by_id(&ui, "address-completion/0").invoke_accessible_default_action();
+    assert_eq!(picked.get(), 0);
+
+    // In-page filter bar & empty filter state actions
+    ui.set_address_editing(false);
+    ui.set_address_completions(ModelRc::new(VecModel::default()));
+    ui.set_in_page_filter_active(true);
+    ui.set_in_page_filter_text("doc".into());
+    ui.set_in_page_filter_count("0 / 12".into());
+    ui.set_in_page_filter_can_subfolders(true);
+    ui.set_page_state(3);
+
+    let escalated_sub = Rc::new(Cell::new(0));
+    let escalated_sub_flag = escalated_sub.clone();
+    ui.on_escalate_in_page_filter_subfolders(move || {
+        escalated_sub_flag.set(escalated_sub_flag.get() + 1)
+    });
+    let escalated_global = Rc::new(Cell::new(0));
+    let escalated_global_flag = escalated_global.clone();
+    ui.on_escalate_in_page_filter_global(move || {
+        escalated_global_flag.set(escalated_global_flag.get() + 1)
+    });
+    let cleared = Rc::new(Cell::new(0));
+    let cleared_flag = cleared.clone();
+    ui.on_clear_in_page_filter(move || cleared_flag.set(cleared_flag.get() + 1));
+
+    assert_eq!(
+        by_id(&ui, "in-page-filter-count")
+            .accessible_label()
+            .as_deref(),
+        Some("0 / 12")
+    );
+    by_id(&ui, "in-page-filter-subfolders").invoke_accessible_default_action();
+    by_id(&ui, "in-page-filter-global").invoke_accessible_default_action();
+    by_id(&ui, "in-page-filter-clear").invoke_accessible_default_action();
+    by_id(&ui, "filter-empty-subfolders").invoke_accessible_default_action();
+    by_id(&ui, "filter-empty-global").invoke_accessible_default_action();
+    by_id(&ui, "filter-empty-clear").invoke_accessible_default_action();
+    assert_eq!(escalated_sub.get(), 2);
+    assert_eq!(escalated_global.get(), 2);
+    assert_eq!(cleared.get(), 2);
+}

@@ -169,6 +169,16 @@ ui_texts! {
     text_hide_details: ("收起详情", "Hide details"),
     text_empty_folder_hint: ("可以新建文件夹或将剪贴板内容粘贴到这里", "Create a new folder or paste items from the clipboard"),
     text_no_search_results_hint: ("尝试扩大搜索范围或清空关键词", "Try broadening the search scope or clearing the query"),
+    text_intent_navigate: ("前往目录", "Go to folder"),
+    text_intent_search_directory: ("当前目录搜索", "Search folder"),
+    text_intent_search_global: ("全局搜索", "Global search"),
+    text_filter_placeholder: ("筛选当前目录…", "Filter this folder…"),
+    text_filter_subfolders: ("含子目录", "Subfolders"),
+    text_filter_global: ("全局", "Global"),
+    text_clear_filter: ("清除筛选", "Clear filter"),
+    text_no_filter_matches: ("当前目录没有匹配项", "No matching items in this folder"),
+    text_no_filter_matches_hint: ("可尝试用 Everything 扩展到子目录或全盘搜索", "Try expanding to subfolders or searching everywhere with Everything"),
+    text_filter_current_folder: ("筛选当前目录", "Filter current folder"),
     text_file_operations: ("文件操作", "File operations"),
     text_task_count: ("个任务", "tasks"),
     text_everything: ("Everything", "Everything"),
@@ -179,6 +189,22 @@ ui_texts! {
 impl Texts {
     pub fn new(language: Language) -> Self {
         Self { language }
+    }
+
+    pub fn text_intent_navigate(self) -> &'static str {
+        self.choose("前往目录", "Go to folder")
+    }
+
+    pub fn text_intent_search_directory(self) -> &'static str {
+        self.choose("当前目录搜索", "Search folder")
+    }
+
+    pub fn text_intent_search_global(self) -> &'static str {
+        self.choose("全局搜索", "Global search")
+    }
+
+    pub fn text_filter_current_folder(self) -> &'static str {
+        self.choose("筛选当前目录", "Filter current folder")
     }
 
     pub fn rename_validation(

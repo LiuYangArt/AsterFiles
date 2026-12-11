@@ -57,7 +57,9 @@ use crate::platform::windows::address_path::{
 mod accent_palette;
 pub(crate) mod action_scenario;
 mod actions;
+mod address_autocomplete;
 mod address_edit;
+mod address_intent;
 mod agent_exports;
 mod app_state;
 mod breadcrumb;
@@ -397,7 +399,7 @@ fn install_directory_models(
     let entries = if tab.has_failed_location() && !tab.retains_directory_view() {
         Arc::new(Vec::new())
     } else {
-        tab.visible_entries_snapshot()
+        tab.filtered_entries_snapshot()
     };
     let groups = directory_group_projections(app, tab, &entries);
     let rows = directory_model::DirectoryRows::new(
@@ -1771,6 +1773,7 @@ struct AppState {
     imported_network_locations: Vec<NetworkLocation>,
     network_discovery: HashMap<WindowId, DiscoveryCoordinator>,
     network_discovery_errors: HashMap<WindowId, String>,
+    address_autocomplete: HashMap<WindowId, address_autocomplete::AddressAutocompleteState>,
     default_directory_view: DirectoryViewPreference,
     directory_views: HashMap<PathBuf, DirectoryViewPreference>,
     directory_view_lru: VecDeque<PathBuf>,
@@ -1997,6 +2000,7 @@ impl AppState {
             imported_network_locations: Vec::new(),
             network_discovery: HashMap::new(),
             network_discovery_errors: HashMap::new(),
+            address_autocomplete: HashMap::new(),
             default_directory_view,
             directory_view_lru: directory_views.keys().cloned().collect(),
             directory_views,
@@ -6334,6 +6338,7 @@ const CMD_PALETTE_NAVIGATE_BACK: i32 = 305;
 const CMD_PALETTE_NAVIGATE_FORWARD: i32 = 306;
 const CMD_PALETTE_FOCUS_SEARCH: i32 = 307;
 const CMD_PALETTE_EXIT_SEARCH: i32 = 308;
+const CMD_PALETTE_IN_PAGE_FILTER: i32 = 321;
 const CMD_PALETTE_OPEN_SETTINGS: i32 = 309;
 const CMD_PALETTE_TOGGLE_HIDDEN: i32 = 310;
 const CMD_PALETTE_THEME_SYSTEM: i32 = 311;
@@ -7676,6 +7681,16 @@ fn command_palette_rows(app: &AppState, can_paste: bool) -> Vec<ContextCommandRo
             false,
         ));
         rows.push(quick_menu_separator());
+    } else if in_file_list && tab.page_source == PageSource::Directory {
+        rows.push(palette_row(
+            CMD_PALETTE_IN_PAGE_FILTER,
+            Texts::new(language).text_filter_current_folder(),
+            "筛选当前目录 页内过滤 filter current folder",
+            "",
+            true,
+            false,
+            false,
+        ));
     }
 
     // File operations
@@ -11998,6 +12013,15 @@ fn wire_mouse_navigation(
                 cancelled = true;
             }
             if !cancelled
+                && !ui.get_active_is_settings()
+                && !ui.get_address_editing()
+                && !ui.get_rename_editing()
+                && ui.get_in_page_filter_active()
+            {
+                ui.invoke_clear_in_page_filter();
+                return EventResult::PreventDefault;
+            }
+            if !cancelled
                 && !type_select_active
                 && !ui.get_active_is_settings()
                 && !ui.get_address_editing()
@@ -12024,7 +12048,8 @@ fn wire_mouse_navigation(
             };
         }
         if matches!(event, WindowEvent::KeyboardInput { .. })
-            && keyboard_shortcuts_suppressed(ui.get_rename_editing(), ui.get_context_menu_open())
+            && (keyboard_shortcuts_suppressed(ui.get_rename_editing(), ui.get_context_menu_open())
+                || ui.get_in_page_filter_focused())
         {
             type_select.borrow_mut().clear();
             return EventResult::Propagate;
@@ -12558,6 +12583,40 @@ fn wire_mouse_navigation(
                             );
                             true
                         } else {
+                            let started_in_page_filter = typed.is_some_and(|typed| {
+                                let Ok(mut app) = state.shared.lock() else {
+                                    return false;
+                                };
+                                let Some(window) = app.window_mut(window_id) else {
+                                    return false;
+                                };
+                                let Some(tab) = window.tabs.get_mut(&window.active_tab) else {
+                                    return false;
+                                };
+                                if tab.kind != TabKind::Files
+                                    || tab.page_source != PageSource::Directory
+                                {
+                                    return false;
+                                }
+                                let mut next = tab.in_page_filter.clone();
+                                next.push(typed);
+                                tab.set_in_page_filter(next);
+                                let filtered = tab.filtered_entries_snapshot();
+                                if let Some(first) = filtered.first()
+                                    && tab
+                                        .focused
+                                        .is_none_or(|id| filtered.iter().all(|e| e.id != id))
+                                {
+                                    tab.select_entry(first.id, false, false);
+                                }
+                                true
+                            });
+                            if started_in_page_filter {
+                                type_select.borrow_mut().clear();
+                                refresh_ui(&ui, &state);
+                                ui.invoke_focus_in_page_filter();
+                                return EventResult::PreventDefault;
+                            }
                             let target = typed.and_then(|typed| {
                                 let app = state.shared.lock().ok()?;
                                 let window = app.window(window_id)?;

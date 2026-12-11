@@ -1,9 +1,9 @@
 import { VisualStyle } from "visual-style.slint";
 import { UiTexts } from "@ui-texts";
-import { HighlightSegment, FileRow, GridRow, PositionedGridRow, HistoryRow, BreadcrumbRow, TabRow, SidebarRow, ColumnRow, ContextCommandRow, OperationRow, HomeItemRow, HomeCardRow } from "models.slint";
+import { HighlightSegment, FileRow, GridRow, PositionedGridRow, HistoryRow, BreadcrumbRow, TabRow, SidebarRow, ColumnRow, ContextCommandRow, OperationRow, HomeItemRow, HomeCardRow, AddressCompletionRow } from "models.slint";
 export { PopupCommandRow, QuickMenuWindow, QuickSubmenuWindow } from "quick-menu.slint";
 export { UiTexts, UiTextValues } from "@ui-texts";
-export { HighlightSegment, FileRow, GridRow, PositionedGridRow, HistoryRow, BreadcrumbRow, TabRow, SidebarRow, ColumnRow, ContextCommandRow, OperationRow, HomeItemRow, HomeCardRow } from "models.slint";
+export { HighlightSegment, FileRow, GridRow, PositionedGridRow, HistoryRow, BreadcrumbRow, TabRow, SidebarRow, ColumnRow, ContextCommandRow, OperationRow, HomeItemRow, HomeCardRow, AddressCompletionRow } from "models.slint";
 export { VisualStyle, AccentPalette } from "visual-style.slint";
 export { OperationWindow } from "operation-window.slint";
 export { ConfirmationWindow } from "confirmation-window.slint";
@@ -202,6 +202,10 @@ export component AppWindow inherits Window {
     in property <bool> sort-descending: false;
     in property <int> page-state: 0;
     in property <bool> loading-hint-visible: false; in property <bool> loading-cancel-visible: false; in property <bool> can-write-directory: false; in property <bool> can-paste-directory: false; in property <bool> search-can-switch-global: false;
+    in property <int> address-intent-kind <=> navigation.address-intent-kind; in property <string> address-intent-label <=> navigation.address-intent-label; in property <[AddressCompletionRow]> address-completions <=> overlays.address-completions; in property <int> address-completion-index <=> overlays.address-completion-index;
+    callback address-completion-move <=> navigation.address-completion-move; callback address-completion-complete <=> navigation.address-completion-complete; callback pick-address-completion <=> overlays.pick-address-completion;
+    in property <bool> in-page-filter-active: false; in-out property <string> in-page-filter-text: ""; in property <string> in-page-filter-count: ""; in property <bool> in-page-filter-can-subfolders: true; in-out property <bool> in-page-filter-focused: false; private property <int> in-page-filter-focus-generation: 0;
+    callback in-page-filter-changed(string); callback clear-in-page-filter(); callback escalate-in-page-filter-subfolders(); callback escalate-in-page-filter-global(); callback focus-file-list-from-filter();
     in property <int> loading-hint-generation: 0;
     in property <bool> dark-theme: false;
     in property <int> theme-mode: 0;
@@ -478,7 +482,9 @@ export component AppWindow inherits Window {
     public function clear-tab-drag() { tab-bar.clear-tab-drag(); }
     public function release-tab-drag-pointer() { tab-bar.release-tab-drag-pointer(); }
     public function focus-address-editor() { navigation.focus-address-editor(); }
-    public function dismiss-address-edit-outside(x: float, y: float) { navigation.dismiss-address-edit-outside(x, y); }
+    public function focus-in-page-filter() { root.in-page-filter-focus-generation += 1; }
+    public function focus-shortcut-handler() { shortcut-handler.focus(); }
+    public function dismiss-address-edit-outside(x: float, y: float) { if !overlays.contains-address-completion(x, y) { navigation.dismiss-address-edit-outside(x, y); } }
     public function measure-breadcrumb(label: string, current: bool) -> float { return navigation.measure-breadcrumb(label, current); }
     public function close-breadcrumb-menu() { navigation.close-breadcrumb-menu(); }
     callback breadcrumb-width-changed <=> navigation.breadcrumb-width-changed;
@@ -525,9 +531,7 @@ export component AppWindow inherits Window {
             }
 
             navigation := NavigationBar {
-                compact: root.compact;
-                minimal: root.minimal;
-                window-origin: root.absolute-position;
+                compact: root.compact; minimal: root.minimal; window-origin: root.absolute-position; address-has-completions: overlays.address-completions.length > 0;
             }
 
             if !root.active-is-settings: HorizontalLayout {
@@ -644,6 +648,7 @@ export component AppWindow inherits Window {
                     list-viewport-y <=> root.list-viewport-y;
                     loading-hint-visible: root.loading-hint-visible; loading-cancel-visible: root.loading-cancel-visible; can-write-directory: root.can-write-directory; can-paste-directory: root.can-paste-directory; search-depth-enabled: root.search-depth-enabled; search-recursive: root.search-recursive; search-can-switch-global: root.search-can-switch-global;
                     create-default-folder() => { root.create-default-folder(); } paste-files() => { root.paste-files(); } expand-search-subfolders() => { root.expand-search-subfolders(); } switch-search-global() => { root.switch-search-global(); } cancel-loading() => { root.cancel-loading(); }
+                    in-page-filter-active: root.in-page-filter-active; in-page-filter-text <=> root.in-page-filter-text; in-page-filter-count: root.in-page-filter-count; in-page-filter-can-subfolders: root.in-page-filter-can-subfolders; in-page-filter-focus-generation: root.in-page-filter-focus-generation; in-page-filter-focused <=> root.in-page-filter-focused; in-page-filter-changed(v) => { root.in-page-filter-changed(v); } clear-in-page-filter() => { root.clear-in-page-filter(); } escalate-in-page-filter-subfolders() => { root.escalate-in-page-filter-subfolders(); } escalate-in-page-filter-global() => { root.escalate-in-page-filter-global(); } focus-file-list-from-filter() => { root.focus-file-list-from-filter(); }
                     minimal: root.minimal;
                     navigate-home-item(p0) => { root.navigate-home-item(p0); }
                     normal-created-width <=> root.normal-created-width;
@@ -784,7 +789,7 @@ export component AppWindow inherits Window {
             tabs-overflow: root.tabs-overflow;
             window-actual-width: root.width;
             window-height: root.height;
-            window-origin: root.absolute-position;
+            window-origin: root.absolute-position; address-bar-left: navigation.address-bar-left; address-bar-bottom: navigation.address-bar-bottom; address-bar-width: navigation.address-bar-width;
         }
     }
 }

@@ -2,7 +2,7 @@ import { VisualStyle } from "visual-style.slint";
 import { IconMap } from "icons/icon-map.slint";
 import { ListView } from "std-widgets.slint";
 import { UiTexts } from "@ui-texts";
-import { TabRow, ColumnRow } from "models.slint";
+import { TabRow, ColumnRow, AddressCompletionRow } from "models.slint";
 import { InlineRenameEditor } from "file-controls.slint";
 import { InlineIcon } from "navigation-controls.slint";
 
@@ -71,6 +71,24 @@ export component WindowOverlays inherits Rectangle {
     in property <int> toast-tone: 0;
     callback trigger-toast-action();
     callback dismiss-toast();
+    in property <[AddressCompletionRow]> address-completions;
+    in property <int> address-completion-index: -1;
+    in property <length> address-bar-left: 168px;
+    in property <length> address-bar-bottom: 95px;
+    in property <length> address-bar-width: 480px;
+    callback pick-address-completion(int);
+
+    private property <length> completion-popup-x: max(12px, min(root.address-bar-left, root.window-actual-width - self.completion-popup-width - 14px));
+    private property <length> completion-popup-width: max(260px, min(root.address-bar-width, root.window-actual-width - 28px));
+    private property <length> completion-popup-height: root.address-completions.length > 0 ? min(252px, root.address-completions.length * 30px + 8px) : 0px;
+
+    public pure function contains-address-completion(x: float, y: float) -> bool {
+        if root.address-completions.length == 0 { return false; }
+        return x * 1px >= root.completion-popup-x
+            && x * 1px < root.completion-popup-x + root.completion-popup-width
+            && y * 1px >= root.address-bar-bottom
+            && y * 1px < root.address-bar-bottom + root.completion-popup-height;
+    }
 
     public function dismiss-menus-and-drag-window(pointer-x: length, pointer-y: length) {
         root.context-menu-open = false; root.dismiss-context-menu();
@@ -280,6 +298,69 @@ export component WindowOverlays inherits Rectangle {
                 accessible-id: "toast-dismiss";
                 accessible-label: UiTexts.values.text-dismiss-notice;
                 accessible-action-default => { root.dismiss-toast(); }
+            }
+        }
+    }
+
+    if root.address-completions.length > 0: Rectangle {
+        x: root.completion-popup-x;
+        y: root.address-bar-bottom;
+        width: root.completion-popup-width;
+        height: root.completion-popup-height;
+        z: 180;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: VisualStyle.border;
+        background: VisualStyle.surface;
+        clip: true;
+        VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            padding-left: 4px;
+            padding-right: 4px;
+            for item[index] in root.address-completions: Rectangle {
+                height: 30px;
+                border-radius: 5px;
+                background: index == root.address-completion-index ? VisualStyle.selection : completion-touch.has-hover ? VisualStyle.surface-hover : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        source: IconMap.file-folder;
+                    }
+                    Text {
+                        text: item.label;
+                        color: VisualStyle.text-primary;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item.path;
+                        color: VisualStyle.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                completion-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            root.pick-address-completion(index);
+                        }
+                    }
+                }
+                accessible-role: button;
+                accessible-id: "address-completion/" + index;
+                accessible-label: item.label + " " + item.path;
+                accessible-action-default => { root.pick-address-completion(index); }
             }
         }
     }

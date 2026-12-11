@@ -10,8 +10,12 @@ pub(super) fn wire_dismissal(ui: &AppWindow, state: &WindowSessions) {
             if let Some(tab) = app.active_window_state_mut().tabs.get_mut(&tab_id) {
                 tab.dismiss_address_edit();
             }
+            if let Some(entry) = app.address_autocomplete.get_mut(&state.window_id) {
+                entry.clear();
+            }
         }
         if let Some(ui) = weak.upgrade() {
+            address_autocomplete::clear_window_completions(Some(&ui), &state);
             refresh_regions(&ui, &state, RefreshRegions::NAVIGATION);
         }
     });

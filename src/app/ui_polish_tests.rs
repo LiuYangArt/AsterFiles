@@ -1092,3 +1092,120 @@ fn issue_206_empty_states_search_scope_and_cancel_loading_project_correctly() {
     assert!(!ui.get_search_can_switch_global());
     assert!(ui.get_search_recursive());
 }
+
+#[test]
+fn issue_207_in_page_filter_and_address_intent_project_cleanly() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = PathBuf::from(r"C:\issue-207-filter");
+    let mut app = AppState::new_for_test(vec![root.clone()], 0, [0, 1, 2, 3]);
+    let tab_id = app.active_window_state().active_tab;
+    let window_id = app.active_window;
+    {
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.load_state = LoadState::Complete;
+        tab.replace_entries(
+            ["Alpha.txt", "BetaReport.pdf", "Gamma.png"]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, name)| FileEntry {
+                    id: EntryId((idx + 1) as u32),
+                    display_name: name.to_owned(),
+                    original_name: name.into(),
+                    name_highlights: Vec::new(),
+                    path: root.join(name).into(),
+                    kind: crate::domain::EntryKind::File,
+                    open_target: None,
+                    library_source_index: None,
+                    icon_requires_path: false,
+                    parent_display: String::new(),
+                    size_bytes: Some(12),
+                    folder_size: FolderSizeState::NotIndexed,
+                    modified: None,
+                    created: None,
+                    webdav: None,
+                })
+                .collect(),
+        );
+        // Empty filter keeps zero-allocation Arc sharing
+        let snapshot = tab.filtered_entries_snapshot();
+        assert!(Arc::ptr_eq(&tab.entries, &snapshot));
+    }
+    let state = WindowSessions::new(Arc::new(Mutex::new(app)), window_id);
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 760.0));
+    refresh_ui(&ui, &state);
+    assert!(!ui.get_in_page_filter_active());
+    assert_eq!(ui.get_files().row_count(), 3);
+
+    // Filter to matching subset
+    state
+        .lock()
+        .unwrap()
+        .tab_mut(tab_id)
+        .unwrap()
+        .set_in_page_filter("beta".to_owned());
+    refresh_ui(&ui, &state);
+    assert!(ui.get_in_page_filter_active());
+    assert_eq!(ui.get_in_page_filter_count().as_str(), "1 / 3");
+    assert_eq!(ui.get_files().row_count(), 1);
+    assert_eq!(ui.get_page_state(), 4);
+
+    // Zero matches transitions page_state to 3 while keeping filter bar active
+    state
+        .lock()
+        .unwrap()
+        .tab_mut(tab_id)
+        .unwrap()
+        .set_in_page_filter("no-such-file".to_owned());
+    refresh_ui(&ui, &state);
+    assert!(ui.get_in_page_filter_active());
+    assert_eq!(ui.get_in_page_filter_count().as_str(), "0 / 3");
+    assert_eq!(ui.get_page_state(), 3);
+
+    // Clear restores all entries
+    state
+        .lock()
+        .unwrap()
+        .tab_mut(tab_id)
+        .unwrap()
+        .clear_in_page_filter();
+    refresh_ui(&ui, &state);
+    assert!(!ui.get_in_page_filter_active());
+    assert_eq!(ui.get_files().row_count(), 3);
+
+    // Navigation clears active filter automatically
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.set_in_page_filter("alpha".to_owned());
+        tab.begin_navigation(
+            NavigationLocation::Directory(root.join("sub")),
+            NavigationKind::Normal,
+        );
+        assert!(!tab.in_page_filter_open);
+        assert!(tab.in_page_filter.is_empty());
+    }
+
+    // Address intent pill projects NavigatePath / SearchDirectory / SearchGlobal
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.begin_smart_address_edit();
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_address_intent_kind(), 1);
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.update_address_input(format!(r"{}\sub report", root.display()));
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_address_intent_kind(), 2);
+    {
+        let mut app = state.lock().unwrap();
+        let tab = app.tab_mut(tab_id).unwrap();
+        tab.update_address_input("global-keyword".to_owned());
+    }
+    refresh_ui(&ui, &state);
+    assert_eq!(ui.get_address_intent_kind(), 3);
+}

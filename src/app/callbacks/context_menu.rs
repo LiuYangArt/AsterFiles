@@ -1653,6 +1653,20 @@ pub(super) fn build_command_invoker(
                     ui.invoke_exit_search();
                 }
             }
+            CMD_PALETTE_IN_PAGE_FILTER => {
+                if let Ok(mut app) = state_for_context_command.lock() {
+                    let tab_id = app.active_window_state().active_tab;
+                    if let Some(tab) = app.active_window_state_mut().tabs.get_mut(&tab_id)
+                        && tab.page_source == PageSource::Directory
+                    {
+                        tab.in_page_filter_open = true;
+                    }
+                }
+                if let Some(ui) = weak.upgrade() {
+                    refresh_ui(&ui, &state_for_context_command);
+                    ui.invoke_focus_in_page_filter();
+                }
+            }
             CMD_PALETTE_OPEN_SETTINGS => {
                 if let Some(ui) = weak.upgrade() {
                     ui.invoke_open_settings();

@@ -11,3 +11,4 @@ export struct ContextCommandRow { id: int, node-id: int, label: string, search-t
 export struct OperationRow { id: int, title: string, status: string, queue: string, failure-summary: string, accessible-label: string, source-line: string, destination-line: string, current-item-line: string, percent: string, file-progress: string, transferred: string, speed: string, eta: string, progress: float, progress-known: bool, state: int, paused: bool, pause-pending: bool, cancel-pending: bool, can-pause: bool, can-cancel: bool, can-retry: bool }
 export struct HomeItemRow { stable-id: string, label: string, detail: string, icon: image, progress: float, state: int, status: string, selected: bool, focused: bool, source-kind: int, menu-group: int, menu-stable-id: string }
 export struct HomeCardRow { entries: [HomeItemRow] }
+export struct AddressCompletionRow { label: string, path: string }

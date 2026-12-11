@@ -457,6 +457,15 @@ fn project_navigation(
     ui.set_current_location_is_drive(current_location_path.is_some_and(is_drive_root));
     ui.set_address_input(address_input.into());
     ui.set_address_editing(tab.address_editing);
+    let intent = address_intent::classify_address_intent(tab);
+    let (intent_kind, intent_label) =
+        address_intent::intent_kind_and_label(intent, Texts::new(app.language));
+    ui.set_address_intent_kind(intent_kind);
+    ui.set_address_intent_label(intent_label.into());
+    if !tab.address_editing {
+        ui.set_address_completions(ModelRc::new(VecModel::default()));
+        ui.set_address_completion_index(-1);
+    }
     ui.set_search_mode(tab.address_mode == AddressMode::Smart);
     ui.set_search_results_mode(tab.page_source == PageSource::Search);
     ui.set_search_depth_enabled(matches!(tab.search_scope, SearchScope::Directory(_)));
@@ -547,6 +556,34 @@ fn project_navigation(
     ui.set_sort_descending(sort_direction == crate::domain::SortDirection::Descending);
     let page_projection =
         agent_debug::page_projection(tab.displayed_load_state(), tab.entries.is_empty());
+    let filter_active = !active_is_settings
+        && !matches!(tab.visible_location(), Some(NavigationLocation::Home))
+        && tab.page_source == PageSource::Directory
+        && (tab.in_page_filter_open || tab.has_in_page_filter());
+    let filtered_empty =
+        filter_active && tab.has_in_page_filter() && tab.filtered_entries_snapshot().is_empty();
+    ui.set_in_page_filter_active(filter_active);
+    if filter_active {
+        if ui.get_in_page_filter_text().as_str() != tab.in_page_filter {
+            ui.set_in_page_filter_text(tab.in_page_filter.clone().into());
+        }
+        let total = tab.visible_entries().len();
+        let matched = if tab.has_in_page_filter() {
+            tab.filtered_entries_snapshot().len()
+        } else {
+            total
+        };
+        ui.set_in_page_filter_count(format!("{matched} / {total}").into());
+        ui.set_in_page_filter_can_subfolders(matches!(
+            tab.visible_location(),
+            Some(NavigationLocation::Directory(_) | NavigationLocation::Library(_))
+        ));
+    } else {
+        if !ui.get_in_page_filter_text().is_empty() {
+            ui.set_in_page_filter_text("".into());
+        }
+        ui.set_in_page_filter_count("".into());
+    }
     let page_state = if tab.page_source == PageSource::Search {
         match tab.search_state {
             SearchState::Searching if tab.entries.is_empty() => 1,
@@ -561,6 +598,8 @@ fn project_navigation(
             | SearchState::Failed => 9,
             _ => 4,
         }
+    } else if filtered_empty && page_projection.index == 4 {
+        3
     } else if tab.load_state == LoadState::Failed
         && !tab.entries.is_empty()
         && matches!(tab.visible_location(), Some(NavigationLocation::WebDav(_)))

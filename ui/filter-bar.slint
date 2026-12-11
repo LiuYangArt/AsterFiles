@@ -1,0 +1,186 @@
+import { VisualStyle } from "visual-style.slint";
+import { IconMap } from "icons/icon-map.slint";
+import { UiTexts } from "@ui-texts";
+
+export component InPageFilterBar inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> count-label: "";
+    in property <bool> can-search-subfolders: true;
+    in property <int> focus-generation: 0;
+    out property <bool> input-focused: filter-input.has-focus;
+    callback changed(string);
+    callback clear-filter();
+    callback escalate-subfolders();
+    callback escalate-global();
+    callback move-focus-to-list();
+    changed focus-generation => { root.focus-at-end(); }
+
+    public function focus-at-end() {
+        filter-input.focus();
+        filter-input.set-selection-offsets(2147483647, 2147483647);
+    }
+
+    width: bar-layout.preferred-width;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: VisualStyle.border;
+    background: VisualStyle.surface;
+
+    bar-layout := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 6px;
+
+        Image {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            source: IconMap.action-search-current;
+            colorize: VisualStyle.text-secondary;
+        }
+
+        Rectangle {
+            width: 148px;
+            height: parent.height;
+            if root.text == "": Text {
+                x: 2px;
+                width: parent.width - 4px;
+                height: parent.height;
+                text: UiTexts.values.text-filter-placeholder;
+                color: VisualStyle.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            filter-input := TextInput {
+                x: 2px;
+                width: parent.width - 4px;
+                height: parent.height;
+                text <=> root.text;
+                color: VisualStyle.text-primary;
+                selection-background-color: VisualStyle.selection-emphasis;
+                selection-foreground-color: VisualStyle.text-strong;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-id: "in-page-filter-input";
+                accessible-label: UiTexts.values.text-filter-placeholder;
+                edited => { root.changed(root.text); }
+                accepted => { root.move-focus-to-list(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.clear-filter();
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.move-focus-to-list();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+
+        if root.count-label != "": Text {
+            text: root.count-label;
+            color: VisualStyle.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-id: "in-page-filter-count";
+            accessible-label: root.count-label;
+        }
+
+        Rectangle {
+            y: 8px;
+            width: 1px;
+            height: 20px;
+            background: VisualStyle.border;
+        }
+
+        if root.can-search-subfolders: Rectangle {
+            y: 6px;
+            width: sub-layout.preferred-width;
+            horizontal-stretch: 0;
+            height: 24px;
+            border-radius: 5px;
+            background: sub-touch.pressed ? VisualStyle.surface-pressed : sub-touch.has-hover ? VisualStyle.surface-hover : transparent;
+            sub-layout := HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                Text {
+                    text: UiTexts.values.text-filter-subfolders;
+                    color: VisualStyle.accent;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            sub-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.escalate-subfolders(); }
+            }
+            Tooltip { text: @markdown("\{UiTexts.values.text-expand-subfolders} (Everything)"); }
+            accessible-role: button;
+            accessible-id: "in-page-filter-subfolders";
+            accessible-label: UiTexts.values.text-filter-subfolders;
+            accessible-action-default => { root.escalate-subfolders(); }
+        }
+
+        Rectangle {
+            y: 6px;
+            width: global-layout.preferred-width;
+            horizontal-stretch: 0;
+            height: 24px;
+            border-radius: 5px;
+            background: global-touch.pressed ? VisualStyle.surface-pressed : global-touch.has-hover ? VisualStyle.surface-hover : transparent;
+            global-layout := HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                Text {
+                    text: UiTexts.values.text-filter-global;
+                    color: VisualStyle.accent;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            global-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.escalate-global(); }
+            }
+            Tooltip { text: @markdown("\{UiTexts.values.text-switch-global-search} (Everything)"); }
+            accessible-role: button;
+            accessible-id: "in-page-filter-global";
+            accessible-label: UiTexts.values.text-filter-global;
+            accessible-action-default => { root.escalate-global(); }
+        }
+
+        Rectangle {
+            y: 6px;
+            width: 24px;
+            height: 24px;
+            border-radius: 5px;
+            background: clear-touch.pressed ? VisualStyle.surface-pressed : clear-touch.has-hover ? VisualStyle.surface-hover : transparent;
+            Image {
+                x: 6px;
+                y: 6px;
+                width: 12px;
+                height: 12px;
+                source: IconMap.action-close;
+                colorize: VisualStyle.text-secondary;
+            }
+            clear-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clear-filter(); }
+            }
+            Tooltip { text: @markdown("\{UiTexts.values.text-clear-filter} (Esc)"); }
+            accessible-role: button;
+            accessible-id: "in-page-filter-clear";
+            accessible-label: UiTexts.values.text-clear-filter;
+            accessible-action-default => { root.clear-filter(); }
+        }
+    }
+}
